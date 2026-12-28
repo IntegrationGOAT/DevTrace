@@ -1,0 +1,15 @@
+[Unit]
+Description=DevTrace Linux Diagnostics Daemon
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/home/cyberphantom/Projects/devtrace/target/release/devtrace-daemon
+Restart=on-failure
+RestartSec=5
+EnvironmentFile=/home/cyberphantom/.config/devtrace/env
+WorkingDirectory=/home/cyberphantom/Projects/devtrace
+
+[Install]
+WantedBy=default.target

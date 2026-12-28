@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# DevTrace AppRun — entry point for the AppImage.
+#
+# Starts the DevTrace daemon in the background, waits for it to be ready,
+# then launches the native GTK desktop application. No web server, no
+# browser, no localhost — just a native desktop app talking to the daemon
+# over a Unix domain socket.
+
+set -euo pipefail
+
+APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+DAEMON="$APPDIR/usr/bin/devtrace-daemon"
+DESKTOP_APP="$APPDIR/usr/share/devtrace/devtrace-desktop.py"
+
+# Ensure XDG runtime dir exists for the IPC socket.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR"
+
+# Load persisted env (GROQ_API_KEY etc.) if present.
+ENV_FILE="$HOME/.config/devtrace/env"
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$ENV_FILE" || echo "Warning: failed to source $ENV_FILE" >&2
+    set +a
+fi
+
+# Ensure state dir exists for daemon log.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/devtrace"
+mkdir -p "$STATE_DIR"
+DAEMON_LOG="$STATE_DIR/daemon.log"
+
+# Verify whether an existing IPC socket belongs to a live, up-to-date daemon.
+daemon_is_ready() {
+    python3 - "$XDG_RUNTIME_DIR/devtrace.sock" <<'PY' >/dev/null 2>&1
+import json, socket, struct, sys, uuid
+sock_path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2)
+s.connect(sock_path)
+payload = json.dumps({
+    "version": 1,
+    "request_id": str(uuid.uuid4()),
+    "method": "history.list",
+    "params": {"limit": 1},
+}).encode("utf-8")
+s.sendall(struct.pack("<I", len(payload)) + payload)
+ln_buf = b""
+while len(ln_buf) < 4:
+    chunk = s.recv(4 - len(ln_buf))
+    if not chunk:
+        raise RuntimeError("eof")
+    ln_buf += chunk
+ln = struct.unpack("<I", ln_buf)[0]
+body = b""
+while len(body) < ln:
+    chunk = s.recv(ln - len(body))
+    if not chunk:
+        raise RuntimeError("eof")
+    body += chunk
+s.close()
+resp = json.loads(body.decode("utf-8"))
+sys.exit(0 if resp.get("success") else 1)
+PY
+}
+
+# Start the daemon in the background unless a live, compatible daemon is already running.
+DAEMON_PID=""
+cleanup() {
+    if [ -n "$DAEMON_PID" ]; then
+        kill "$DAEMON_PID" 2>/dev/null || true
+        wait "$DAEMON_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ -S "$XDG_RUNTIME_DIR/devtrace.sock" ] && daemon_is_ready; then
+    echo "Existing compatible DevTrace daemon detected."
+else
+    if [ -S "$XDG_RUNTIME_DIR/devtrace.sock" ]; then
+        echo "Replacing stale or outdated DevTrace daemon…"
+        pkill -x devtrace-daemon 2>/dev/null || true
+        sleep 0.5
+        rm -f "$XDG_RUNTIME_DIR/devtrace.sock"
+    fi
+
+    echo "Starting DevTrace daemon… (log: $DAEMON_LOG)"
+    "$DAEMON" >"$DAEMON_LOG" 2>&1 &
+    DAEMON_PID=$!
+
+    echo "Waiting for daemon IPC socket…"
+    for _ in $(seq 1 40); do
+        if [ -S "$XDG_RUNTIME_DIR/devtrace.sock" ]; then
+            echo "Daemon IPC socket ready."
+            break
+        fi
+        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+            echo "Daemon exited unexpectedly. Recent log:" >&2
+            tail -n 30 "$DAEMON_LOG" >&2 || true
+            exit 1
+        fi
+        sleep 0.25
+    done
+fi
+
+# Launch the native GTK desktop application.
+echo "Starting DevTrace desktop application…"
+python3 "$DESKTOP_APP"
+
+echo "DevTrace stopped."

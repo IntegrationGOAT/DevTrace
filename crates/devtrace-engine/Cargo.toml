@@ -1,0 +1,12 @@
+[package]
+name = "devtrace-engine"
+description = "Event normalization, classification, fingerprinting, incident grouping"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+devtrace-common = { path = "../devtrace-common" }
+chrono = "0.4"
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,12 @@
+[workspace]
+resolver = "1"
+members = [
+    "crates/devtrace-common",
+    "crates/devtrace-collector",
+    "crates/devtrace-engine",
+    "crates/devtrace-storage",
+    "crates/devtrace-ai",
+    "crates/devtrace-ipc",
+    "crates/devtrace-daemon",
+    "crates/devtrace-desktop",
+]

@@ -1,0 +1,19 @@
+[package]
+name = "devtrace-collector"
+description = "System event collectors (systemd journal, pacman log, app logs)"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+devtrace-common = { path = "../devtrace-common" }
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = "1"
+libc = "0.2"
+tokio = { version = "1", features = ["sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread"] }
+
+[build-dependencies]
+pkg-config = "0.3"

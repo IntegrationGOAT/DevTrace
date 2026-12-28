@@ -1,0 +1,24 @@
+[package]
+name = "devtrace-daemon"
+description = "DevTrace background daemon service"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "devtrace-daemon"
+path = "src/main.rs"
+
+[dependencies]
+devtrace-common = { path = "../devtrace-common" }
+devtrace-collector = { path = "../devtrace-collector" }
+devtrace-engine = { path = "../devtrace-engine" }
+devtrace-storage = { path = "../devtrace-storage" }
+devtrace-ai = { path = "../devtrace-ai" }
+devtrace-ipc = { path = "../devtrace-ipc" }
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs"] }
+dirs = "5"

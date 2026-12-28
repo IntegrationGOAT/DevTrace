@@ -1,0 +1,13 @@
+[package]
+name = "devtrace-storage"
+description = "SQLite storage, migrations, persistence, retention"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+devtrace-common = { path = "../devtrace-common" }
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = "1"
+sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio", "migrate", "chrono", "uuid"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
+tracing = "0.1"

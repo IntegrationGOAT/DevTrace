@@ -1,0 +1,16 @@
+[package]
+name = "devtrace-ipc"
+description = "Unix domain socket IPC with versioned JSON protocol"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+devtrace-common = { path = "../devtrace-common" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+nix = { version = "0.30", features = ["socket"] }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+libc = "0.2"

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DevTrace — Linux Diagnostics</title>
+  <style>
+    :root {
+      --bg: #12121f;
+      --surface: #1e1e2f;
+      --border: rgba(255,255,255,0.09);
+      --text: #e6e6ef;
+      --muted: rgba(255,255,255,0.45);
+      --primary: #bb86fc;
+      --green: #a3e635;
+      --red: #cf6679;
+      --amber: #eab308;
+      --purple: #7e57c2;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh;
+    }
+    .shell { display: flex; min-height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      width: 230px; flex-shrink: 0; background: var(--surface);
+      border-right: 1px solid var(--border); padding: 24px 16px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .brand { font-size: 1.35rem; font-weight: 700; color: var(--primary); margin-bottom: 4px; }
+    .brand small { display: block; font-size: 0.65rem; font-weight: 400; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
+    .nav-btn {
+      display: block; width: 100%; text-align: left; padding: 11px 14px; margin-top: 4px;
+      background: transparent; color: var(--text); border: 1px solid transparent;
+      border-radius: 8px; font-size: 0.9rem; cursor: pointer;
+    }
+    .nav-btn:hover { background: rgba(187,134,252,0.08); }
+    .nav-btn.active { border-color: var(--primary); background: rgba(187,134,252,0.12); }
+
+    /* Main */
+    .main { flex: 1; padding: 28px 32px; max-width: 1000px; }
+    .main h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 4px; }
+    .main .subtitle { color: var(--muted); font-size: 0.85rem; margin-bottom: 14px; }
+    .panel {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 22px; margin-bottom: 18px;
+    }
+    .panel h2 {
+      font-size: 1rem; font-weight: 600; margin-bottom: 14px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+
+    /* Status bar */
+    .statusbar {
+      display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+      border: 1px solid var(--border); border-radius: 999px; margin-bottom: 20px;
+      font-size: 0.78rem; width: fit-content;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .statusbar.online .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+
+    /* Stat cards */
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px 18px;
+    }
+    .stat .label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+    .stat .value { font-size: 1.7rem; font-weight: 600; margin-top: 6px; }
+    .stat.critical { border-left: 3px solid var(--red); }
+    .stat.error { border-left: 3px solid var(--amber); }
+    .stat.warning { border-left: 3px solid var(--purple); }
+    .stat.info { border-left: 3px solid var(--primary); }
+    .stat.on .value { color: var(--green); }
+
+    /* Refresh button */
+    .refresh-btn {
+      width: 26px; height: 26px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--surface);
+      color: var(--text); cursor: pointer; display: inline-flex;
+      align-items: center; justify-content: center; font-size: 0.75rem;
+      line-height: 1;
+    }
+    .refresh-btn:hover { background: rgba(255,255,255,0.08); border-color: var(--primary); color: var(--primary); }
+    .refresh-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .refresh-btn .spin {
+      animation: spin 1s linear infinite; display: none;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Incidents */
+    .incident {
+      border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+      margin-bottom: 10px; cursor: pointer; transition: border-color 0.15s;
+    }
+    .incident:hover { border-color: rgba(187,134,252,0.45); }
+    .incident.selected { border-color: var(--primary); background: rgba(187,134,252,0.07); }
+    .incident .row { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+    .incident .title { font-size: 0.9rem; font-weight: 500; word-break: break-word; }
+    .incident .meta { color: var(--muted); font-size: 0.72rem; margin-top: 6px; display: flex; gap: 14px; flex-wrap: wrap; }
+    .badge {
+      padding: 2px 8px; border-radius: 4px; font-size: 0.65rem;
+      font-weight: 600; text-transform: uppercase; flex-shrink: 0;
+    }
+    .badge.critical { background: var(--red); color: #fff; }
+    .badge.error { background: var(--amber); color: #1a1a2e; }
+    .badge.warning { background: var(--purple); color: #fff; }
+    .badge.information { background: var(--primary); color: #1a1a2e; }
+    .badge.debug { background: #444; color: #ddd; }
+
+    /* Controls */
+    .btn {
+      padding: 10px 20px; border: none; border-radius: 8px; font-size: 0.9rem;
+      font-weight: 600; cursor: pointer; background: var(--primary); color: #16121f;
+    }
+    .btn:hover:not(:disabled) { filter: brightness(1.1); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    input[type="text"], select {
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 8px; font-size: 0.88rem; width: 100%;
+      font-family: inherit;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--primary); }
+    .toolbar { display: flex; gap: 10px; margin-bottom: 16px; align-items: center; }
+    .toolbar input { flex: 1; }
+    .toolbar select { width: auto; }
+
+    /* AI results */
+    .result-block { margin-bottom: 14px; }
+    .result-block h3 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 6px; }
+    .result-block p, .result-block li { font-size: 0.9rem; line-height: 1.5; }
+    .result-block ul { padding-left: 20px; margin-bottom: 6px; }
+    .confidence-bar { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+    .confidence-fill { height: 100%; background: var(--green); border-radius: 3px; }
+
+    /* Log explorer */
+    .logline {
+      font-family: ui-monospace, 'JetBrains Mono', monospace; font-size: 0.75rem;
+      padding: 6px 10px; border-bottom: 1px solid rgba(255,255,255,0.04);
+      display: flex; gap: 12px; word-break: break-word;
+    }
+    .logline .time { color: var(--muted); flex-shrink: 0; }
+    .logline .sev { flex-shrink: 0; width: 64px; }
+    .sev.critical, .sev.emergency, .sev.alert { color: var(--red); }
+    .sev.error { color: var(--amber); }
+    .sev.warning, .sev.notice { color: var(--purple); }
+
+    /* One-line fix section */
+    .oneline-fix {
+      margin-top: 18px; padding: 14px 16px; border-radius: 10px;
+      background: rgba(187,134,252,0.06); border: 1px solid rgba(187,134,252,0.25);
+    }
+    .oneline-fix h3 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--primary); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+    .oneline-fix .fix-text {
+      font-family: ui-monospace, monospace; font-size: 0.85rem; line-height: 1.5;
+      white-space: pre-wrap; word-break: break-all; color: var(--text);
+    }
+    .copy-btn {
+      margin-left: auto; padding: 4px 10px; font-size: 0.7rem;
+      background: var(--primary); color: #16121f; border: none; border-radius: 6px;
+      cursor: pointer; font-weight: 600;
+    }
+    .copy-btn:hover { filter: brightness(1.1); }
+    .copy-btn.copied { background: var(--green); }
+
+    .empty {
+      color: var(--muted); text-align: center; padding: 36px 16px; font-size: 0.88rem;
+      border: 1px dashed var(--border); border-radius: 10px;
+    }
+    .error-note {
+      background: rgba(207,102,121,0.12); border: 1px solid rgba(207,102,121,0.4);
+      color: #f0b3be; padding: 12px 16px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 14px;
+    }
+    .spinner {
+      display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(187,134,252,0.3);
+      border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite;
+      vertical-align: -2px; margin-right: 8px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">DevTrace<small>Linux diagnostics</small></div>
+      <button class="nav-btn active" data-section="overview">Overview</button>
+      <button class="nav-btn" data-section="incidents">Incidents</button>
+      <button class="nav-btn" data-section="logs">Log Explorer</button>
+      <button class="nav-btn" data-section="ai">AI Investigation</button>
+      <button class="nav-btn" data-section="history">History</button>
+    </aside>
+
+    <main class="main">
+      <!-- Overview -->
+      <section id="section-overview">
+        <h1>Overview
+          <button class="refresh-btn" id="refresh-overview" title="Refresh"><span>↻</span></button>
+        </h1>
+        <p class="subtitle">Daemon and monitoring status, served live from devtrace-daemon.</p>
+        <div class="statusbar" id="statusbar"><span class="dot"></span><span id="statusbar-text">Checking daemon…</span></div>
+        <div class="stats">
+          <div class="stat critical"><div class="label">Critical</div><div class="value" id="stat-critical">—</div></div>
+          <div class="stat error"><div class="label">Errors</div><div class="value" id="stat-error">—</div></div>
+          <div class="stat warning"><div class="label">Warnings</div><div class="value" id="stat-warning">—</div></div>
+          <div class="stat info" id="stat-monitoring-card"><div class="label">Monitoring</div><div class="value" id="stat-monitoring">—</div></div>
+        </div>
+        <div class="panel">
+          <h2>Environment
+            <button class="refresh-btn" id="refresh-env" title="Refresh environment"><span>↻</span></button>
+          </h2>
+          <div id="env-info" style="font-size:0.85rem; color:var(--muted)">Loading…</div>
+        </div>
+      </section>
+
+      <!-- Incidents -->
+      <section id="section-incidents">
+        <h1>Incidents
+          <button class="refresh-btn" id="refresh-incidents" title="Refresh"><span>↻</span></button>
+        </h1>
+        <p class="subtitle">Errors and warnings grouped by fingerprint. Click one to investigate it with AI.</p>
+        <div class="toolbar">
+          <input type="text" id="incident-search" placeholder="Search title, application, service…">
+          <select id="incident-severity">
+            <option value="all">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="error">Error</option>
+            <option value="warning">Warning</option>
+          </select>
+        </div>
+        <div id="incident-list"><div class="empty">Loading incidents…</div></div>
+      </section>
+
+      <!-- Log explorer -->
+      <section id="section-logs" class="hidden">
+        <h1>Log Explorer
+          <button class="refresh-btn" id="refresh-logs" title="Refresh logs"><span>↻</span></button>
+        </h1>
+        <p class="subtitle">Search every collected event, straight from the daemon's database.</p>
+        <div class="toolbar">
+          <input type="text" id="log-search" placeholder="Search messages…">
+          <button class="btn" id="log-refresh">Search</button>
+        </div>
+        <div class="panel" style="padding:10px">
+          <div id="log-list"><div class="empty">Loading events…</div></div>
+        </div>
+      </section>
+
+      <!-- AI Investigation (NO refresh button here) -->
+      <section id="section-ai">
+        <h1>AI Investigation</h1>
+        <p class="subtitle">Send an incident to Groq. The context is redacted locally first — API keys, tokens and emails never leave your machine.</p>
+        <div id="ai-error" class="error-note hidden"></div>
+        <div class="panel">
+          <h2>Selected incident</h2>
+          <div id="ai-selected"><div class="empty">Pick an incident on the Incidents tab first.</div></div>
+          <div style="margin-top:16px">
+            <button class="btn" id="ai-run" disabled>Start AI Investigation</button>
+          </div>
+        </div>
+        <div class="panel hidden" id="ai-result-panel">
+          <h2>Diagnosis</h2>
+          <div id="ai-result"></div>
+        </div>
+      </section>
+
+      <!-- History -->
+      <section id="section-history">
+        <h1>History
+          <button class="refresh-btn" id="refresh-history" title="Refresh history"><span>↻</span></button>
+        </h1>
+        <p class="subtitle">AI investigations performed in this session.</p>
+        <div id="history-list"><div class="empty">No investigations yet.</div></div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

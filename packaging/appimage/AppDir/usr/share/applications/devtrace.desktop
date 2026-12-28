@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DevTrace
+GenericName=Linux Diagnostics Daemon
+Comment=Monitors system events, detects errors, groups incidents, and investigates with AI
+Exec=devtrace-daemon
+Icon=devtrace
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=system;monitoring;diagnostics;journal;ai;devtrace;
+StartupNotify=true
