@@ -23,11 +23,14 @@ fn fnv1a(data: &[u8]) -> u64 {
 
 /// Compute a stable fingerprint for an event.
 ///
-/// The fingerprint covers the normalized message, application, and service,
-/// so the same error from the same source always maps to the same incident
-/// group — while the same text from a different service stays distinct.
+/// The fingerprint covers the source, normalized message, application, and
+/// service, so the same error from the same source always maps to the same
+/// incident group — while the same text from a different service or from the
+/// kernel vs. a regular journal stays distinct.
 pub fn fingerprint_event(event: &Event) -> String {
     let mut data = Vec::new();
+    data.extend_from_slice(event.source.to_string().as_bytes());
+    data.push(b'\x1f');
     data.extend_from_slice(event.application.as_deref().unwrap_or("").as_bytes());
     data.push(b'\x1f'); // unit separator
     data.extend_from_slice(event.service.as_deref().unwrap_or("").as_bytes());
@@ -84,6 +87,16 @@ mod tests {
         let a = event(Some("a"), Some("a.service"), "failed");
         let b = event(Some("b"), Some("b.service"), "failed");
         assert_ne!(fingerprint_event(&a), fingerprint_event(&b));
+    }
+
+    #[test]
+    fn fingerprint_distinguishes_kernel_from_regular_journal() {
+        let mut a = event(Some("kernel"), None, "nvme timeout");
+        let mut b = event(Some("kernel"), None, "nvme timeout");
+        b.source = Source::KernelJournal;
+        assert_ne!(fingerprint_event(&a), fingerprint_event(&b));
+        a.source = Source::KernelJournal;
+        assert_eq!(fingerprint_event(&a), fingerprint_event(&b));
     }
 
     #[test]

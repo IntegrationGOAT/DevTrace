@@ -68,11 +68,7 @@ impl IpcServer {
     /// Accept connections and handle requests until shutdown.
     pub async fn run(self) -> Result<()> {
         loop {
-            let (stream, _peer_addr) = self
-                .listener
-                .accept()
-                .await
-                .map_err(DevTraceError::Io)?;
+            let (stream, _peer_addr) = self.listener.accept().await.map_err(DevTraceError::Io)?;
             let handler = self.handler.clone();
             tokio::spawn(async move {
                 if let Err(e) = Self::handle_connection(stream, handler).await {
@@ -169,7 +165,10 @@ impl IpcServer {
         let payload = serde_json::to_vec(response).map_err(DevTraceError::Serialization)?;
         let len = (payload.len() as u32).to_le_bytes();
         stream.write_all(&len).await.map_err(DevTraceError::Io)?;
-        stream.write_all(&payload).await.map_err(DevTraceError::Io)?;
+        stream
+            .write_all(&payload)
+            .await
+            .map_err(DevTraceError::Io)?;
         Ok(())
     }
 }

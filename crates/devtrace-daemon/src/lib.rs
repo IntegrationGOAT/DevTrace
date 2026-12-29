@@ -3,6 +3,7 @@
 //! Coordinates collectors, storage, the processing engine, IPC, and the AI
 //! investigation backend. Handles graceful shutdown and collector health.
 
+mod autostart;
 mod ipc_handler;
 mod service;
 

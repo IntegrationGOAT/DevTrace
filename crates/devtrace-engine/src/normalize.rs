@@ -79,7 +79,10 @@ fn match_ipv4(s: &str) -> Option<usize> {
 /// Match a hexadecimal literal (0x… or long hex runs) at the start of `s`.
 fn match_hex(s: &str) -> Option<usize> {
     if let Some(stripped) = s.strip_prefix("0x") {
-        let n = stripped.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+        let n = stripped
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .count();
         if n >= 2 {
             return Some(2 + n);
         }
@@ -172,6 +175,9 @@ mod tests {
 
     #[test]
     fn version_numbers_are_normalized() {
-        assert_eq!(normalize_message("upgraded foo 1.2.3"), "upgraded foo <num>.<num>.<num>");
+        assert_eq!(
+            normalize_message("upgraded foo 1.2.3"),
+            "upgraded foo <num>.<num>.<num>"
+        );
     }
 }

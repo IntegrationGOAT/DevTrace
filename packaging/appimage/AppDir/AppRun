@@ -16,18 +16,11 @@ DESKTOP_APP="$APPDIR/usr/share/devtrace/devtrace-desktop.py"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR"
 
-# Load persisted env (GROQ_API_KEY etc.) if present.
-ENV_FILE="$HOME/.config/devtrace/env"
-if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$ENV_FILE" || echo "Warning: failed to source $ENV_FILE" >&2
-    set +a
-fi
-
-# Ensure state dir exists for daemon log.
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/devtrace"
+# Ensure state dir exists for the daemon database/log. AI provider settings
+# are stored in SQLite via the app's API tab; no credentials are read from env.
+STATE_DIR="${DEVTRACE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/devtrace}"
 mkdir -p "$STATE_DIR"
+export DEVTRACE_STATE_DIR="$STATE_DIR"
 DAEMON_LOG="$STATE_DIR/daemon.log"
 
 # Verify whether an existing IPC socket belongs to a live, up-to-date daemon.
@@ -41,7 +34,7 @@ s.connect(sock_path)
 payload = json.dumps({
     "version": 1,
     "request_id": str(uuid.uuid4()),
-    "method": "history.list",
+    "method": "kernel.list",
     "params": {"limit": 1},
 }).encode("utf-8")
 s.sendall(struct.pack("<I", len(payload)) + payload)

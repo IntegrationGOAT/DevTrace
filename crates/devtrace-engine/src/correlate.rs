@@ -112,8 +112,18 @@ mod tests {
 
     #[test]
     fn same_service_wins_over_time_proximity() {
-        let target = event_at(Some("nginx"), Some("nginx.service"), Source::SystemJournal, 0);
-        let ctx = event_at(Some("nginx"), Some("nginx.service"), Source::SystemJournal, 5);
+        let target = event_at(
+            Some("nginx"),
+            Some("nginx.service"),
+            Source::SystemJournal,
+            0,
+        );
+        let ctx = event_at(
+            Some("nginx"),
+            Some("nginx.service"),
+            Source::SystemJournal,
+            5,
+        );
         let hints = correlate(&target, &[ctx], 60);
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].reason, CorrelationReason::SameService);
@@ -121,7 +131,12 @@ mod tests {
 
     #[test]
     fn package_transaction_is_most_specific() {
-        let target = event_at(Some("nginx"), Some("nginx.service"), Source::SystemJournal, 0);
+        let target = event_at(
+            Some("nginx"),
+            Some("nginx.service"),
+            Source::SystemJournal,
+            0,
+        );
         let ctx = event_at(None, None, Source::PacmanLog, 10);
         let hints = correlate(&target, &[ctx], 60);
         assert_eq!(hints[0].reason, CorrelationReason::NearbyPackageTransaction);

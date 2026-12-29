@@ -16,11 +16,19 @@ pub enum Method {
     DaemonStatus,
     IncidentsList,
     IncidentsGet,
+    KernelList,
     EventsSearch,
+    LogsClear,
+    MonitoringSet,
+    AutostartSet,
     DiagnosisStart,
     DiagnosisGet,
     SettingsGet,
     SettingsUpdate,
+    ProviderGet,
+    ProviderUpdate,
+    ProviderModels,
+    ProviderClear,
 }
 
 impl Method {
@@ -30,11 +38,19 @@ impl Method {
             Method::DaemonStatus => "daemon.status",
             Method::IncidentsList => "incidents.list",
             Method::IncidentsGet => "incidents.get",
+            Method::KernelList => "kernel.list",
             Method::EventsSearch => "events.search",
+            Method::LogsClear => "logs.clear",
+            Method::MonitoringSet => "monitoring.set",
+            Method::AutostartSet => "autostart.set",
             Method::DiagnosisStart => "diagnosis.start",
             Method::DiagnosisGet => "diagnosis.get",
             Method::SettingsGet => "settings.get",
             Method::SettingsUpdate => "settings.update",
+            Method::ProviderGet => "provider.get",
+            Method::ProviderUpdate => "provider.update",
+            Method::ProviderModels => "provider.models",
+            Method::ProviderClear => "provider.clear",
         }
     }
 }

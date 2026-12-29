@@ -142,7 +142,9 @@ mod tests {
     #[test]
     fn keeps_real_shell_and_system_errors() {
         assert!(!is_noise_message("command not found: hi"));
-        assert!(!is_noise_message("command failed (exit 1): ls /nonexistent"));
+        assert!(!is_noise_message(
+            "command failed (exit 1): ls /nonexistent"
+        ));
         assert!(!is_noise_message("cd: foo: No such file or directory"));
         assert!(!is_noise_message("[UFW BLOCK] IN=wlan0 OUT= PROTO=2"));
         assert!(!is_noise_message("segfault at 0x7f3a2b ip 0x4c2a"));

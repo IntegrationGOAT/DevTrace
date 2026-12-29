@@ -12,7 +12,7 @@ mod cursor;
 mod journal;
 mod pacman;
 
-pub use cursor::{CursorStore, CursorEntry};
+pub use cursor::{CursorEntry, CursorStore};
 pub use journal::JournalCollector;
 pub use pacman::PacmanLogCollector;
 
@@ -86,6 +86,10 @@ pub fn spawn_collector(
         .spawn(move || {
             tracing::debug!("collector {name} thread started");
             loop {
+                if tx.is_closed() {
+                    // Receiver dropped: daemon is shutting down.
+                    break;
+                }
                 if paused.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_secs(1));
                     continue;

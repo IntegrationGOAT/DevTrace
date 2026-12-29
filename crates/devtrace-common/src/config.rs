@@ -77,7 +77,7 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            provider: "groq".to_string(),
+            provider: String::new(),
             enabled: false,
             context_limit_tokens: 12000,
             redaction_enabled: true,
@@ -157,7 +157,10 @@ impl Config {
         let default_path = Self::default_path();
         let path = path.unwrap_or(&default_path);
         if !path.exists() {
-            tracing::warn!("config file not found at {}, using defaults", path.display());
+            tracing::warn!(
+                "config file not found at {}, using defaults",
+                path.display()
+            );
             return Ok(Self::default());
         }
         let contents = std::fs::read_to_string(path)

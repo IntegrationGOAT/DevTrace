@@ -19,11 +19,11 @@ mod group;
 mod normalize;
 
 pub use classify::classify_severity;
-pub use correlate::{CorrelationHint, correlate};
+pub use correlate::{correlate, CorrelationHint};
 pub use dedup::Deduplicator;
 pub use filter::is_noise_message;
 pub use fingerprint::fingerprint_event;
-pub use group::{group_title, group_events_into_incidents};
+pub use group::{group_events_into_incidents, group_title};
 pub use normalize::normalize_message;
 
 use devtrace_common::{Event, Incident};
@@ -179,9 +179,17 @@ mod tests {
         e1.timestamp = Utc::now() - Duration::seconds(300);
         let e2 = make_event(Priority::Error, "disk error sector 456");
         let events = engine.process_batch(vec![e1, e2]);
-        assert_eq!(events.len(), 2, "occurrences outside the dedup window survive");
+        assert_eq!(
+            events.len(),
+            2,
+            "occurrences outside the dedup window survive"
+        );
         let incidents = engine.group(&events);
-        assert_eq!(incidents.len(), 1, "same normalized message => one incident");
+        assert_eq!(
+            incidents.len(),
+            1,
+            "same normalized message => one incident"
+        );
         assert_eq!(incidents[0].event_count, 2);
         assert!(!incidents[0].fingerprint.is_empty());
     }
@@ -189,7 +197,10 @@ mod tests {
     #[test]
     fn never_classifies_text_error_as_critical() {
         let e = make_event(Priority::Info, "error: minor cosmetic issue");
-        assert_eq!(classify_severity(&e), devtrace_common::Severity::Information);
+        assert_eq!(
+            classify_severity(&e),
+            devtrace_common::Severity::Information
+        );
     }
 
     #[test]

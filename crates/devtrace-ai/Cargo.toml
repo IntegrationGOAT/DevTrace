@@ -1,6 +1,6 @@
 [package]
 name = "devtrace-ai"
-description = "Groq AI integration, context preprocessing, redaction, diagnosis"
+description = "Multi-provider AI integration, context preprocessing, redaction, diagnosis"
 version = "0.1.0"
 edition = "2021"
 

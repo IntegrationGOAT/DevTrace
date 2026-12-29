@@ -37,7 +37,11 @@ pub fn explain_severity(event: &Event) -> String {
         Severity::Critical => format!(
             "priority {}{} → critical",
             event.priority,
-            if event.service.is_some() { " from a service unit" } else { "" }
+            if event.service.is_some() {
+                " from a service unit"
+            } else {
+                ""
+            }
         ),
         Severity::Error => format!("priority {} → error", event.priority),
         Severity::Warning => format!("priority {} → warning", event.priority),
@@ -70,27 +74,42 @@ mod tests {
 
     #[test]
     fn critical_priority_is_critical() {
-        assert_eq!(classify_severity(&event(Priority::Critical, None)), Severity::Critical);
+        assert_eq!(
+            classify_severity(&event(Priority::Critical, None)),
+            Severity::Critical
+        );
     }
 
     #[test]
     fn error_priority_is_error() {
-        assert_eq!(classify_severity(&event(Priority::Error, None)), Severity::Error);
+        assert_eq!(
+            classify_severity(&event(Priority::Error, None)),
+            Severity::Error
+        );
     }
 
     #[test]
     fn warning_priority_is_warning() {
-        assert_eq!(classify_severity(&event(Priority::Warning, None)), Severity::Warning);
+        assert_eq!(
+            classify_severity(&event(Priority::Warning, None)),
+            Severity::Warning
+        );
     }
 
     #[test]
     fn info_priority_is_information() {
-        assert_eq!(classify_severity(&event(Priority::Info, None)), Severity::Information);
+        assert_eq!(
+            classify_severity(&event(Priority::Info, None)),
+            Severity::Information
+        );
     }
 
     #[test]
     fn debug_priority_is_debug() {
-        assert_eq!(classify_severity(&event(Priority::Debug, None)), Severity::Debug);
+        assert_eq!(
+            classify_severity(&event(Priority::Debug, None)),
+            Severity::Debug
+        );
     }
 
     #[test]

@@ -2,9 +2,9 @@
 """DevTrace desktop application (GTK3).
 
 Native desktop app connecting to devtrace-daemon over a Unix domain socket IPC.
-Styled to match the original DevTrace localhost web UI (#12121f / #1e1e2f /
-#bb86fc dark palette, sidebar navigation, color-coded incident boxes, inline
-and detail timelines, search in every view, and working AI investigation).
+Uses the DevTrace dark palette (#12121f / #1e1e2f / #bb86fc), sidebar
+navigation, clickable overview cards, expandable incident details, a dedicated
+Kernel Errors pane, searchable logs, and verified multi-provider AI setup.
 """
 
 import json
@@ -27,7 +27,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 PROTOCOL_VERSION = 1
 
-# Exact palette from ui/index.html (the original localhost UI)
+# DevTrace dark palette
 COLORS = {
     "bg": "#12121f",
     "surface": "#1e1e2f",
@@ -53,6 +53,124 @@ SEV_COLORS = {
     "info": "#bb86fc",
     "debug": "#64748b",
 }
+
+# Provider id -> display label.
+PROVIDER_LABELS = {
+    "groq": "Groq",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic (Claude)",
+    "gemini": "Google Gemini",
+    "openrouter": "OpenRouter",
+    "together": "Together AI",
+    "deepseek": "DeepSeek",
+    "mistral": "Mistral AI",
+    "xai": "xAI (Grok)",
+    "perplexity": "Perplexity",
+    "fireworks": "Fireworks AI",
+    "cerebras": "Cerebras",
+    "ollama": "Ollama (local)",
+    "lmstudio": "LM Studio (local)",
+    "custom": "Custom / Other (OpenAI-compatible)",
+}
+
+# Hardcoded official API base URLs for built-in providers. Custom/unknown
+# provider ids must enter their own base URL.
+PROVIDER_BASE_URLS = {
+    "groq": "https://api.groq.com/openai/v1",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "together": "https://api.together.xyz/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "xai": "https://api.x.ai/v1",
+    "perplexity": "https://api.perplexity.ai",
+    "fireworks": "https://api.fireworks.ai/inference/v1",
+    "cerebras": "https://api.cerebras.ai/v1",
+    "ollama": "http://localhost:11434/v1",
+    "lmstudio": "http://localhost:1234/v1",
+}
+
+
+_SHELL_COMMANDS = {
+    "sudo", "su", "systemctl", "journalctl", "service", "apt", "apt-get", "dnf", "yum",
+    "rpm", "pacman", "yay", "paru", "zypper", "apk", "snap", "flatpak", "modprobe",
+    "rmmod", "insmod", "lsmod", "depmod", "update-initramfs", "mkinitcpio", "dracut",
+    "update-grub", "grub-mkconfig", "grub2-mkconfig", "ip", "nmcli", "iw", "iwconfig",
+    "ifconfig", "ifup", "ifdown", "netplan", "resolvectl", "systemd-resolve", "dmesg",
+    "grep", "egrep", "fgrep", "cat", "less", "more", "tail", "head", "echo", "printf",
+    "mkdir", "rmdir", "rm", "cp", "mv", "ln", "touch", "chmod", "chown", "sed", "awk",
+    "tee", "xargs", "find", "sort", "uniq", "wc", "diff", "tar", "gzip", "gunzip",
+    "unzip", "curl", "wget", "ssh", "scp", "rsync", "kill", "pkill", "killall", "ps",
+    "top", "htop", "free", "df", "du", "lsblk", "blkid", "mount", "umount", "fsck",
+    "smartctl", "fdisk", "parted", "mkfs", "dd", "sync", "lspci", "lsusb", "ls", "cd",
+    "pwd", "export", "source", "env", "printenv", "which", "command", "type", "id", "w",
+    "who", "whoami", "useradd", "usermod", "userdel", "groupadd", "passwd", "chpasswd",
+    "crontab", "systemd-analyze", "systemd-run", "timedatectl", "hwclock", "hostnamectl",
+    "loginctl", "reboot", "poweroff", "shutdown", "halt", "xrandr", "pactl", "pw-cli",
+    "wpctl", "pulseaudio", "pipewire", "docker", "podman", "virsh", "nvidia-smi", "tlp",
+    "rfkill", "bluetoothctl", "ufw", "iptables", "ip6tables", "nft", "firewall-cmd",
+    "ss", "netstat", "lsof", "strace", "ltrace", "gdb", "python3", "python", "perl",
+    "bash", "sh", "zsh", "make", "gcc", "clang", "cargo", "pip", "pip3", "npm", "node",
+    "git", "openssl", "stat", "file", "readlink", "realpath", "dirname", "basename",
+    "date", "sleep", "true", "false", "test", "exec",
+    "if", "for", "while", "until", "case",
+}
+
+
+def _clean_command(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    # Prefer a command wrapped in inline backticks when prose surrounds it.
+    m = re.search(r"`([^`]+)`", text)
+    if m and _looks_like_command(m.group(1)):
+        text = m.group(1)
+    lines = []
+    prev_continued = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("```"):
+            continue
+        line = re.sub(r"^(?:[-*•>]\s+|\d+[.)]\s+|\$\s+)+", "", line).strip()
+        if not line or line.startswith("#"):
+            continue
+        continuation = prev_continued or line.startswith(("&&", "||", "|", ";"))
+        if continuation or _looks_like_command(line):
+            lines.append(line)
+            prev_continued = line.endswith("\\")
+    if not lines:
+        return ""
+    text = " ; ".join(lines)
+    text = text.strip("`").strip().rstrip(";").strip()
+    text = re.sub(r"\s+", " ", text)
+    return text
+
+
+def _looks_like_command(cmd):
+    text = str(cmd or "").strip()
+    if not text:
+        return False
+    first = text.split()[0]
+    if first.startswith(("/", "./", "~/")) or "=" in first:
+        return True
+    return first in _SHELL_COMMANDS
+
+
+def build_one_line_fix(diagnosis):
+    """Return paste-ready one-line bash commands for a diagnosis (never prose)."""
+    if not isinstance(diagnosis, dict):
+        return ""
+    direct = _clean_command(diagnosis.get("one_line_fix"))
+    if direct and _looks_like_command(direct):
+        return direct
+    parts = []
+    for item in diagnosis.get("solutions") or []:
+        cmd = _clean_command(item)
+        if cmd and _looks_like_command(cmd) and cmd not in parts:
+            parts.append(cmd)
+    return " && ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +404,7 @@ def set_pointer_cursor(widget):
 
 
 # ---------------------------------------------------------------------------
-# Strictly valid GTK3 CSS matching ui/index.html
+# Strictly valid GTK3 CSS for the DevTrace dark theme
 # ---------------------------------------------------------------------------
 
 CSS = b"""
@@ -488,6 +606,15 @@ headerbar .subtitle {
     font-size: 12px;
 }
 
+.success-note {
+    background-color: rgba(163, 230, 53, 0.10);
+    border: 1px solid rgba(163, 230, 53, 0.40);
+    border-radius: 8px;
+    padding: 12px 16px;
+    color: #a3e635;
+    font-size: 12px;
+}
+
 /* Stat cards */
 .stat-card {
     background-color: #1e1e2f;
@@ -522,6 +649,13 @@ headerbar .subtitle {
     background-color: rgba(187, 134, 252, 0.08);
     border-color: rgba(187, 134, 252, 0.30);
     border-left-color: #bb86fc;
+}
+
+.stat-card.kernel {
+    border-left: 4px solid #f97316;
+    background-color: rgba(249, 115, 22, 0.08);
+    border-color: rgba(249, 115, 22, 0.30);
+    border-left-color: #f97316;
 }
 
 .stat-label {
@@ -1004,8 +1138,10 @@ class DevTraceWindow(Gtk.ApplicationWindow):
     NAV_ITEMS = [
         ("overview", "Overview"),
         ("incidents", "Incidents"),
+        ("kernel", "Kernel"),
         ("logs", "Log Explorer"),
         ("ai", "AI Investigation"),
+        ("api", "API"),
         ("history", "Resolution History"),
     ]
 
@@ -1021,22 +1157,39 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.server_history = []
         self.history_items = []
         self.incident_details_cache = {}
-        self.expanded_timelines = set()
+        self.expanded_incidents = set()
+        self.incident_search_matches = None
+        self.incident_results = []
+        self.kernel_events = []
+        self.selected_kernel_event = None
+        self.kernel_result_visible = False
+        self.overview_detail_kind = None
+        self._kernel_investigating = False
+        self.api_available_models = []
+        self._last_effective_provider = ""
+        self.monitoring_enabled = False
+        self.autostart_enabled = False
         self.nav_buttons = {}
         self.current_section = "overview"
         self.one_line_fix_text = ""
         self._combo_updating = False
         self._logs_loaded = False
         self._investigating = False
+        self._provider_key_saved = False
+        self._provider_saved_provider = ""
+        self._api_combo_updating = False
+        self._api_models_updating = False
+        self._api_fetching = False
+        self._api_generation = 0
 
-        # Dark titlebar matching localhost UI
+        # Dark titlebar
         header = Gtk.HeaderBar()
         header.set_title("DevTrace")
         header.set_subtitle("Linux Diagnostics")
         header.set_show_close_button(True)
         self.set_titlebar(header)
 
-        # Root layout: Sidebar + Main Area (matches ui/index.html)
+        # Root layout: Sidebar + Main Area
         root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         root.get_style_context().add_class("app-root")
         self.add(root)
@@ -1051,8 +1204,10 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         self.stack.add_named(self._wrap_scroll(self._build_overview_page()), "overview")
         self.stack.add_named(self._wrap_scroll(self._build_incidents_page()), "incidents")
+        self.stack.add_named(self._wrap_scroll(self._build_kernel_page()), "kernel")
         self.stack.add_named(self._wrap_scroll(self._build_logs_page()), "logs")
         self.stack.add_named(self._wrap_scroll(self._build_ai_page()), "ai")
+        self.stack.add_named(self._wrap_scroll(self._build_api_page()), "api")
         self.stack.add_named(self._wrap_scroll(self._build_history_page()), "history")
 
         root.pack_start(self.stack, True, True, 0)
@@ -1060,7 +1215,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.show_all()
         self._switch_section("overview")
 
-        # Initial load + periodic overview refresh (every 10s, like app.js)
+        # Initial load + periodic overview refresh (every 10s)
         GLib.timeout_add(80, self._initial_load)
         GLib.timeout_add_seconds(10, self._periodic_refresh)
 
@@ -1124,12 +1279,17 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 ctx.remove_class("active")
         self.stack.set_visible_child_name(key)
 
-        if key == "logs" and not self._logs_loaded:
-            self._logs_loaded = True
+        if key == "logs":
+            if not self._logs_loaded:
+                self._logs_loaded = True
             self.load_logs()
+        elif key == "kernel":
+            self.load_kernel_events()
         elif key == "ai":
             self._refresh_ai_picker()
             self._render_ai_selected()
+        elif key == "api":
+            self.load_provider_config()
         elif key == "history":
             self.load_history()
 
@@ -1258,16 +1418,55 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         status_row.pack_start(self.statusbar, False, False, 0)
         page.pack_start(status_row, False, False, 0)
 
-        # 4 stat cards (Critical / Errors / Warnings / Monitoring)
+        # Monitoring toggle + central clear-all-logs action
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.monitoring_toggle_btn = Gtk.Button(label="Pause monitoring")
+        self.monitoring_toggle_btn.set_tooltip_text(
+            "Pause or resume log collection without stopping the daemon"
+        )
+        self.monitoring_toggle_btn.get_style_context().add_class("btn-ghost")
+        self.monitoring_toggle_btn.connect("clicked", lambda _b: self.toggle_monitoring())
+        set_pointer_cursor(self.monitoring_toggle_btn)
+        controls.pack_start(self.monitoring_toggle_btn, False, False, 0)
+
+        self.overview_clear_btn = Gtk.Button(label="Clear all logs")
+        self.overview_clear_btn.set_tooltip_text(
+            "Delete every stored log, kernel event, incident, diagnosis, and history entry"
+        )
+        self.overview_clear_btn.get_style_context().add_class("btn-ghost")
+        self.overview_clear_btn.connect("clicked", lambda _b: self.clear_all_logs())
+        set_pointer_cursor(self.overview_clear_btn)
+        controls.pack_start(self.overview_clear_btn, False, False, 0)
+
+        self.autostart_btn = Gtk.Button(label="Autostart: Off")
+        self.autostart_btn.set_tooltip_text(
+            "Enable or disable automatic DevTrace startup at login"
+        )
+        self.autostart_btn.get_style_context().add_class("btn-ghost")
+        self.autostart_btn.connect("clicked", lambda _b: self.toggle_autostart())
+        set_pointer_cursor(self.autostart_btn)
+        controls.pack_start(self.autostart_btn, False, False, 0)
+
+        self.overview_action_label = Gtk.Label(label="")
+        self.overview_action_label.set_halign(Gtk.Align.START)
+        self.overview_action_label.set_xalign(0.0)
+        self.overview_action_label.get_style_context().add_class("meta-text")
+        controls.pack_start(self.overview_action_label, True, True, 0)
+        page.pack_start(controls, False, False, 0)
+
+        # 5 clickable stat cards (Critical / Errors / Warnings / Monitoring / Kernel)
         stats = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         stats.set_homogeneous(True)
         self.stat_values = {}
-        for key, label, cls in [
-            ("critical", "CRITICAL", "critical"),
-            ("error", "ERRORS", "error"),
-            ("warning", "WARNINGS", "warning"),
-            ("monitoring", "MONITORING", "info"),
-        ]:
+        self.stat_cards = {}
+        stats_spec = [
+            ("critical", "CRITICAL", "critical", "Open Incidents filtered to critical"),
+            ("error", "ERRORS", "error", "Open Incidents filtered to errors"),
+            ("warning", "WARNINGS", "warning", "Open Incidents filtered to warnings"),
+            ("kernel", "KERNEL", "kernel", "Open the Kernel Errors pane"),
+            ("monitoring", "MONITORING", "info", "Open Log Explorer"),
+        ]
+        for key, label, cls, tip in stats_spec:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             card.get_style_context().add_class("stat-card")
             card.get_style_context().add_class(cls)
@@ -1282,8 +1481,20 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
             card.pack_start(lbl, False, False, 0)
             card.pack_start(val, False, False, 0)
-            stats.pack_start(card, True, True, 0)
+
+            click = Gtk.EventBox()
+            click.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            click.set_tooltip_text(tip)
+            set_pointer_cursor(click)
+            click.add(card)
+            click.connect(
+                "button-press-event",
+                lambda _w, _e, k=key: (self._on_stat_card_clicked(k), True)[1],
+            )
+
+            stats.pack_start(click, True, True, 0)
             self.stat_values[key] = val
+            self.stat_cards[key] = click
         page.pack_start(stats, False, False, 0)
 
         # Environment panel
@@ -1331,8 +1542,139 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         return page
 
+    def toggle_monitoring(self):
+        target = not bool(self.monitoring_enabled)
+        self.monitoring_toggle_btn.set_sensitive(False)
+        status, err = ipc_call("monitoring.set", {"enabled": target}, timeout=6)
+        if err or not isinstance(status, dict):
+            self.monitoring_toggle_btn.set_sensitive(True)
+            self.overview_action_label.set_text(
+                f"Failed to update monitoring: {err or 'unknown error'}"
+            )
+            return
+        monitoring = bool(status.get("monitoring", target))
+        self._set_daemon_status_ui(
+            True,
+            monitoring=monitoring,
+            autostart=status.get("autostart"),
+            version=status.get("version", ""),
+            uptime_secs=status.get("uptime_secs", 0),
+        )
+        self.overview_action_label.set_text(
+            "Monitoring resumed." if monitoring else "Monitoring paused."
+        )
+        self.refresh_overview()
+
+    def toggle_autostart(self):
+        target = not bool(self.autostart_enabled)
+        self.autostart_btn.set_sensitive(False)
+        result, err = ipc_call("autostart.set", {"enabled": target}, timeout=8)
+        if err or not isinstance(result, dict):
+            self.autostart_btn.set_sensitive(True)
+            self.overview_action_label.set_text(
+                f"Failed to update autostart: {err or 'unknown error'}"
+            )
+            return
+        enabled = bool(result.get("enabled", target))
+        self._set_autostart_ui(enabled)
+        self.autostart_btn.set_sensitive(True)
+        self.overview_action_label.set_text(
+            "Autostart enabled." if enabled else "Autostart disabled."
+        )
+        self.refresh_overview()
+
+    def clear_all_logs(self):
+        self.overview_clear_btn.set_sensitive(False)
+        result, err = ipc_call("logs.clear", {}, timeout=15)
+        self.overview_clear_btn.set_sensitive(True)
+        if err or not isinstance(result, dict):
+            self.overview_action_label.set_text(
+                f"Failed to clear logs: {err or 'unknown error'}"
+            )
+            return
+
+        # Reset all in-memory UI state and views; storage has been cleared.
+        self.expanded_incidents.clear()
+        self.incident_details_cache.clear()
+        self.incidents = []
+        self.incident_results = []
+        self.incident_search_matches = None
+        self.selected_incident_id = None
+        self.one_line_fix_text = ""
+        self.kernel_events = []
+        self.selected_kernel_event = None
+        self.session_history = []
+        self.server_history = []
+        self.history_items = []
+
+        for entry_name in (
+            "inc_search",
+            "log_search",
+            "kernel_search",
+            "ai_search",
+            "history_search",
+        ):
+            entry = getattr(self, entry_name, None)
+            if entry is not None:
+                entry.set_text("")
+        if hasattr(self, "inc_severity_combo"):
+            self.inc_severity_combo.set_active_id("all")
+
+        for box_name in (
+            "recent_box",
+            "incident_list_box",
+            "log_list_box",
+            "kernel_list_box",
+            "kernel_result_body",
+            "ai_picker_list",
+            "ai_selected_box",
+            "ai_result_body",
+            "history_list_box",
+        ):
+            box = getattr(self, box_name, None)
+            if box is not None:
+                self._clear_box(box)
+        for panel_name in ("kernel_result_panel", "ai_result_panel"):
+            panel = getattr(self, panel_name, None)
+            if panel is not None:
+                panel.hide()
+        for key in ("critical", "error", "warning", "kernel"):
+            self.stat_values[key].set_text("0")
+        self.inc_count_label.set_text("Showing 0 of 0 incident(s)")
+        self.log_count_label.set_text("0 event(s)")
+        self.kernel_count_label.set_text("0 kernel event(s)")
+        self.history_count_label.set_text("Showing 0 of 0 investigation(s)")
+
+        cleared_events = int(result.get("events", 0) or 0)
+        cleared_incidents = int(result.get("incidents", 0) or 0)
+        self.overview_action_label.set_text(
+            f"Cleared {cleared_events} event(s) and {cleared_incidents} incident(s)."
+        )
+        self.refresh_overview()
+        self._refresh_ai_picker()
+        self._render_ai_selected()
+
+    def _on_stat_card_clicked(self, key):
+        if key in ("critical", "error", "warning"):
+            self._open_incident_severity(key)
+        elif key == "kernel":
+            self._switch_section("kernel")
+            self.load_kernel_events()
+        elif key == "monitoring":
+            self._switch_section("logs")
+            self.load_logs()
+        else:
+            self.refresh_overview()
+
+    def _open_incident_severity(self, severity):
+        self.inc_search.set_text("")
+        self._clear_box(self.incident_list_box)
+        self.inc_severity_combo.set_active_id(severity)
+        self._switch_section("incidents")
+        self.load_incidents()
+
     # ------------------------------------------------------------------
-    # Incidents page (color-coded boxes + search button + timelines)
+    # Incidents page (clickable expandable cards + backend search)
     # ------------------------------------------------------------------
 
     def _build_incidents_page(self):
@@ -1340,7 +1682,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "Incidents",
-                "Errors and warnings grouped by fingerprint. Color-coded by severity. Click Investigate or expand Timeline on any incident.",
+                "Errors and warnings grouped by fingerprint (kernel entries are shown only in the Kernel pane). Click any incident to expand its complete error.",
                 on_refresh=self.load_incidents,
                 refresh_tip="Refresh incidents",
             ),
@@ -1362,15 +1704,13 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.inc_severity_combo.connect("changed", lambda _c: self.render_incidents())
 
         search_bar, self.inc_search = self._make_search_bar(
-            "Search title, application, service…",
-            on_search=self.render_incidents,
+            "Search incidents, applications, services, and error text…",
+            on_search=self.search_incidents,
             on_clear=self._clear_incident_search,
             extra_widget=self.inc_severity_combo,
         )
-        self.inc_search.connect("changed", lambda _e: self.render_incidents())
         page.pack_start(search_bar, False, False, 0)
 
-        # Summary count line
         self.inc_count_label = Gtk.Label(label="")
         self.inc_count_label.set_halign(Gtk.Align.START)
         self.inc_count_label.get_style_context().add_class("meta-text")
@@ -1380,10 +1720,23 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(self.incident_list_box, False, False, 0)
         return page
 
+    def search_incidents(self):
+        query = self.inc_search.get_text().strip()
+        self._clear_box(self.incident_list_box)
+        self.incident_list_box.pack_start(
+            self._make_empty("Searching incidents…"), False, False, 0
+        )
+        self.incident_list_box.show_all()
+        self.load_incidents(query=query or None)
+
     def _clear_incident_search(self):
+        # Reset search, severity filter, previous results, and error notes.
         self.inc_search.set_text("")
-        self.inc_severity_combo.set_active(0)
-        self.render_incidents()
+        self.inc_severity_combo.set_active_id("all")
+        self._clear_box(self.incident_list_box)
+        self.inc_count_label.set_text("")
+        self.incident_results = []
+        self.load_incidents()
 
     # ------------------------------------------------------------------
     # Log Explorer page
@@ -1406,7 +1759,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         search_bar, self.log_search = self._make_search_bar(
             "Search log messages…",
             on_search=self.load_logs,
-            on_clear=lambda: (self.log_search.set_text(""), self.load_logs()),
+            on_clear=self._clear_log_search,
         )
         page.pack_start(search_bar, False, False, 0)
 
@@ -1422,6 +1775,204 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(panel, False, False, 0)
         return page
 
+    def _clear_log_search(self):
+        self.log_search.set_text("")
+        self._clear_box(self.log_list_box)
+        self.log_count_label.set_text("")
+        self.load_logs()
+
+    # ------------------------------------------------------------------
+    # Kernel Errors pane (kernel events only; investigations start here)
+    # ------------------------------------------------------------------
+
+    def _build_kernel_page(self):
+        page = self._make_page_container()
+        page.pack_start(
+            self._make_page_header(
+                "Kernel Errors",
+                "Kernel journal errors and informational messages only. Kernel entries are excluded from Incidents, Recent Incidents, Log Explorer, and AI incident search. Start investigations directly from this pane.",
+                on_refresh=self.load_kernel_events,
+                refresh_tip="Refresh kernel events",
+            ),
+            False,
+            False,
+            0,
+        )
+
+        search_bar, self.kernel_search = self._make_search_bar(
+            "Search kernel messages…",
+            on_search=self.search_kernel_events,
+            on_clear=self._clear_kernel_search,
+        )
+        page.pack_start(search_bar, False, False, 0)
+
+        self.kernel_count_label = Gtk.Label(label="")
+        self.kernel_count_label.set_halign(Gtk.Align.START)
+        self.kernel_count_label.get_style_context().add_class("meta-text")
+        page.pack_start(self.kernel_count_label, False, False, 0)
+
+        self.kernel_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.pack_start(self.kernel_list_box, False, False, 0)
+
+        self.kernel_result_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.kernel_result_panel.get_style_context().add_class("panel")
+        self.kernel_result_panel.set_no_show_all(True)
+        self.kernel_result_title = Gtk.Label(label="Kernel investigation")
+        self.kernel_result_title.set_halign(Gtk.Align.START)
+        self.kernel_result_title.get_style_context().add_class("section-heading")
+        self.kernel_result_panel.pack_start(self.kernel_result_title, False, False, 0)
+        self.kernel_result_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.kernel_result_panel.pack_start(self.kernel_result_body, False, False, 0)
+        self.kernel_result_panel.hide()
+        page.pack_start(self.kernel_result_panel, False, False, 0)
+        return page
+
+    def search_kernel_events(self):
+        query = self.kernel_search.get_text().strip()
+        self.load_kernel_events(query=query or None)
+
+    def _clear_kernel_search(self):
+        self.kernel_search.set_text("")
+        self._clear_box(self.kernel_list_box)
+        self._clear_box(self.kernel_result_body)
+        self.kernel_result_panel.hide()
+        self.kernel_count_label.set_text("")
+        self.load_kernel_events()
+
+    def load_kernel_events(self, query=None):
+        if not hasattr(self, "kernel_list_box"):
+            return
+        if query is None:
+            query = self.kernel_search.get_text().strip()
+        params = {"limit": 400}
+        if query:
+            params["query"] = query
+        result, err = ipc_call("kernel.list", params, timeout=8)
+        self._clear_box(self.kernel_list_box)
+        if err:
+            self.kernel_count_label.set_text("Failed to load kernel events")
+            self.kernel_list_box.pack_start(self._make_error_note(err), False, False, 0)
+            self.kernel_list_box.show_all()
+            return
+        raw = result if isinstance(result, list) else (result or {}).get("events", [])
+        # Defense in depth: only Source::KernelJournal entries belong here.
+        events = [
+            ev for ev in raw
+            if str(ev.get("source") or "").lower().startswith("kernel")
+            and not is_noise_message(ev.get("original_message") or ev.get("message") or "")
+        ]
+        self.kernel_events = events
+        self.render_kernel_events(events)
+        if isinstance(self.stat_values.get("kernel"), Gtk.Label):
+            self.stat_values["kernel"].set_text(str(len(events)))
+
+    def render_kernel_events(self, events=None):
+        if events is None:
+            events = self.kernel_events
+        self._clear_box(self.kernel_list_box)
+        query = self.kernel_search.get_text().strip().lower()
+        filtered = []
+        for ev in events:
+            if query:
+                hay = " ".join([
+                    str(ev.get("original_message") or ""),
+                    str(ev.get("normalized_message") or ""),
+                    str(ev.get("application") or ""),
+                    str(ev.get("service") or ""),
+                    str(ev.get("priority") or ""),
+                ]).lower()
+                if query not in hay:
+                    continue
+            filtered.append(ev)
+        self.kernel_count_label.set_text(f"{len(filtered)} kernel event(s)")
+        if not filtered:
+            self.kernel_list_box.pack_start(
+                self._make_empty("No kernel errors or kernel messages match your search."),
+                False, False, 0,
+            )
+            self.kernel_list_box.show_all()
+            return
+
+        for ev in filtered:
+            sev = normalize_severity(ev.get("priority"))
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            card.get_style_context().add_class("incident-card")
+            card.get_style_context().add_class("compact")
+            card.get_style_context().add_class(sev)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            ts = Gtk.Label(label=format_time(ev.get("timestamp")))
+            ts.get_style_context().add_class("log-time")
+            top.pack_start(ts, False, False, 0)
+            top.pack_end(self._make_badge(sev, sev), False, False, 0)
+            card.pack_start(top, False, False, 0)
+
+            msg = Gtk.Label(label=str(ev.get("original_message") or ev.get("normalized_message") or ""))
+            msg.set_halign(Gtk.Align.START)
+            msg.set_xalign(0.0)
+            msg.set_line_wrap(True)
+            msg.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            msg.set_selectable(True)
+            msg.get_style_context().add_class("mono-text")
+            card.pack_start(msg, False, False, 0)
+
+            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            inv_btn = Gtk.Button(label="Investigate with AI →")
+            inv_btn.get_style_context().add_class("btn-small")
+            inv_btn.connect(
+                "clicked",
+                lambda _b, eid=str(ev.get("id") or ""): self.start_kernel_investigation(eid),
+            )
+            set_pointer_cursor(inv_btn)
+            actions.pack_start(inv_btn, False, False, 0)
+            card.pack_start(actions, False, False, 0)
+            self.kernel_list_box.pack_start(card, False, False, 0)
+        self.kernel_list_box.show_all()
+
+    def start_kernel_investigation(self, event_id):
+        if self._kernel_investigating or not event_id:
+            return
+        self._kernel_investigating = True
+        self._clear_box(self.kernel_result_body)
+        self.kernel_result_body.pack_start(
+            Gtk.Label(label="Investigating kernel event with AI…"), False, False, 0
+        )
+        self.kernel_result_body.show_all()
+        self.kernel_result_panel.set_no_show_all(False)
+        self.kernel_result_panel.show_all()
+
+        def _worker():
+            res, err = ipc_call("diagnosis.start", {"event_id": event_id}, timeout=90)
+            GLib.idle_add(_done, res, err)
+
+        def _done(res, err):
+            self._kernel_investigating = False
+            self._clear_box(self.kernel_result_body)
+            if err:
+                self.kernel_result_body.pack_start(self._make_error_note(err), False, False, 0)
+                self.kernel_result_body.show_all()
+                self.kernel_result_panel.show_all()
+                return False
+            if not isinstance(res, dict):
+                self.kernel_result_body.pack_start(
+                    self._make_error_note("Unexpected response from daemon."), False, False, 0
+                )
+                self.kernel_result_body.show_all()
+                return False
+            diagnosis = res.get("diagnosis") or {}
+            self._render_diagnosis_into(diagnosis, self.kernel_result_body)
+            self.kernel_result_panel.show_all()
+            entry = {
+                "id": res.get("id") or str(uuid_mod.uuid4()),
+                "at": res.get("at") or datetime.now(timezone.utc).isoformat(),
+                "incident": res.get("incident") or {"id": "", "title": "Kernel event", "severity": "error", "status": "open"},
+                "diagnosis": diagnosis,
+            }
+            self.session_history.insert(0, entry)
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     # ------------------------------------------------------------------
     # AI Investigation page (search + working selection + timeline + fix)
     # ------------------------------------------------------------------
@@ -1431,7 +1982,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "AI Investigation",
-                "Pick any incident below and send redacted context to Groq. API keys, tokens, and emails never leave your machine.",
+                "Pick any incident below and send redacted context to your configured AI provider. API keys, tokens, and emails never leave your machine.",
             ),
             False,
             False,
@@ -1455,7 +2006,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         search_bar, self.ai_search = self._make_search_bar(
             "Search incidents to investigate…",
             on_search=self._refresh_ai_picker,
-            on_clear=lambda: (self.ai_search.set_text(""), self._refresh_ai_picker()),
+            on_clear=self._clear_ai_search,
         )
         self.ai_search.connect("changed", lambda _e: self._refresh_ai_picker())
         picker_panel.pack_start(search_bar, False, False, 0)
@@ -1523,6 +2074,506 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         return page
 
     # ------------------------------------------------------------------
+    # API provider configuration page (no defaults; live verification)
+    # ------------------------------------------------------------------
+
+    def _build_api_page(self):
+        page = self._make_page_container()
+        page.pack_start(
+            self._make_page_header(
+                "API",
+                "Configure your AI provider. Built-in providers use hardcoded official base URLs; custom providers require one. Model is optional and selected from the provider's usable models. Configurations are verified with a live request before saving.",
+            ),
+            False,
+            False,
+            0,
+        )
+
+        self.api_error_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        page.pack_start(self.api_error_box, False, False, 0)
+        self.api_success_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        page.pack_start(self.api_success_box, False, False, 0)
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        panel.get_style_context().add_class("panel")
+        heading = Gtk.Label(label="AI provider")
+        heading.set_halign(Gtk.Align.START)
+        heading.get_style_context().add_class("section-heading")
+        panel.pack_start(heading, False, False, 0)
+
+        def add_field(label_text, widget, hint_widget=None):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            lbl = Gtk.Label(label=label_text.upper())
+            lbl.set_halign(Gtk.Align.START)
+            lbl.get_style_context().add_class("block-label")
+            box.pack_start(lbl, False, False, 0)
+            widget.set_halign(Gtk.Align.FILL)
+            box.pack_start(widget, False, False, 0)
+            if hint_widget is not None:
+                hint_widget.set_halign(Gtk.Align.START)
+                hint_widget.set_xalign(0.0)
+                hint_widget.set_line_wrap(True)
+                hint_widget.get_style_context().add_class("meta-text")
+                box.pack_start(hint_widget, False, False, 0)
+            panel.pack_start(box, False, False, 0)
+
+        self.api_provider_combo = Gtk.ComboBoxText()
+        self.api_provider_combo.append("", "Select a provider…")
+        for pid, label in PROVIDER_LABELS.items():
+            self.api_provider_combo.append(pid, label)
+        self.api_provider_combo.set_active(0)
+        self.api_provider_combo.connect("changed", self._on_api_provider_changed)
+        self.api_provider_hint = Gtk.Label(label="")
+        add_field("Provider (required)", self.api_provider_combo, self.api_provider_hint)
+
+        self.api_custom_provider_entry = Gtk.Entry()
+        self.api_custom_provider_entry.set_placeholder_text("Optional custom provider ID")
+        self.api_custom_provider_entry.connect(
+            "changed", self._on_api_custom_provider_changed
+        )
+        self.api_custom_provider_hint = Gtk.Label(label="")
+        add_field(
+            "Custom provider ID (optional)",
+            self.api_custom_provider_entry,
+            self.api_custom_provider_hint,
+        )
+
+        self.api_key_entry = Gtk.Entry()
+        self.api_key_entry.set_visibility(False)
+        self.api_key_entry.set_placeholder_text("Required — enter API key")
+        self.api_key_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.api_key_hint = Gtk.Label(label="")
+        add_field("API key (required)", self.api_key_entry, self.api_key_hint)
+
+        model_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.api_models_combo = Gtk.ComboBoxText()
+        self.api_models_combo.set_hexpand(True)
+        self.api_models_combo.append("", "Auto-select first available model at request time")
+        model_row.pack_start(self.api_models_combo, True, True, 0)
+        self.api_fetch_btn = Gtk.Button(label="Fetch models")
+        self.api_fetch_btn.get_style_context().add_class("btn-ghost")
+        self.api_fetch_btn.connect("clicked", lambda _b: self.fetch_provider_models())
+        set_pointer_cursor(self.api_fetch_btn)
+        model_row.pack_start(self.api_fetch_btn, False, False, 0)
+        self.api_models_hint = Gtk.Label(label="")
+        add_field("Model", model_row, self.api_models_hint)
+
+        self.api_base_entry = Gtk.Entry()
+        self.api_base_entry.set_placeholder_text(
+            "Hardcoded for built-in providers; required for custom providers"
+        )
+        self.api_base_hint = Gtk.Label(label="")
+        add_field("Base URL", self.api_base_entry, self.api_base_hint)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.api_save_btn = Gtk.Button(label="Verify & save configuration")
+        self.api_save_btn.get_style_context().add_class("btn-primary")
+        self.api_save_btn.connect("clicked", lambda _b: self.save_provider_config())
+        set_pointer_cursor(self.api_save_btn)
+        btn_row.pack_start(self.api_save_btn, False, False, 0)
+
+        self.api_clear_btn = Gtk.Button(label="Clear all saved API settings")
+        self.api_clear_btn.set_tooltip_text(
+            "Delete the saved provider, API key, model, and base URL from the daemon"
+        )
+        self.api_clear_btn.get_style_context().add_class("btn-ghost")
+        self.api_clear_btn.connect("clicked", lambda _b: self.clear_provider_config())
+        set_pointer_cursor(self.api_clear_btn)
+        btn_row.pack_start(self.api_clear_btn, False, False, 0)
+
+        self.api_status_label = Gtk.Label(label="")
+        self.api_status_label.get_style_context().add_class("meta-text")
+        btn_row.pack_start(self.api_status_label, False, False, 0)
+        panel.pack_start(btn_row, False, False, 0)
+
+        page.pack_start(panel, False, False, 0)
+        self._render_api_hints("")
+        return page
+
+    def _effective_provider_id(self):
+        custom = self.api_custom_provider_entry.get_text().strip().lower()
+        if custom:
+            return custom
+        return (self.api_provider_combo.get_active_id() or "").strip().lower()
+
+    def _render_api_hints(self, provider_id):
+        if not hasattr(self, "api_key_entry"):
+            return
+        provider_id = (provider_id or "").strip().lower()
+        label = PROVIDER_LABELS.get(provider_id, provider_id or "selected provider")
+        key_saved = (
+            self._provider_key_saved
+            and bool(provider_id)
+            and provider_id == self._provider_saved_provider
+        )
+        self.api_provider_hint.set_text(
+            "Choose a provider, or use Custom and enter any provider ID below. "
+            "Anthropic and Gemini use their native APIs; all others use OpenAI-compatible endpoints."
+        )
+        self.api_custom_provider_entry.set_placeholder_text(
+            "Optional — overrides the dropdown, e.g. my-provider"
+        )
+        self.api_custom_provider_hint.set_text(
+            "Any provider ID is accepted. Leave blank to use the dropdown selection."
+        )
+        if key_saved:
+            self.api_key_entry.set_placeholder_text("Saved — leave blank to keep the existing key")
+            self.api_key_hint.set_text(
+                f"An API key for {label} is saved locally. Enter a new key to replace it."
+            )
+        else:
+            self.api_key_entry.set_placeholder_text("Required — enter API key")
+            self.api_key_hint.set_text(
+                "Required for every provider. Stored locally in the daemon and never shown again."
+            )
+        if provider_id == "anthropic":
+            endpoint_note = "The /messages endpoint is appended automatically."
+        elif provider_id == "gemini":
+            endpoint_note = "The :generateContent endpoint is appended automatically."
+        else:
+            endpoint_note = "The /chat/completions endpoint is appended automatically."
+        mapped_base = PROVIDER_BASE_URLS.get(provider_id)
+        if mapped_base:
+            self.api_base_entry.set_placeholder_text(mapped_base)
+            self.api_base_hint.set_text(
+                f"Hardcoded base URL for {label}: {mapped_base}. {endpoint_note}"
+            )
+        else:
+            self.api_base_entry.set_placeholder_text(
+                "Required for custom providers — e.g. https://api.example.com/v1"
+            )
+            self.api_base_hint.set_text(
+                f"Required for custom providers; no default is applied. Full API base URL (http:// or https://). {endpoint_note}"
+            )
+        if not self._api_models_updating:
+            self.api_models_hint.set_text(
+                "Fetch models to list every usable model offered by the provider, "
+                "then choose one or leave Auto-select for request-time selection."
+            )
+
+    def _populate_api_models(self, models, selected_model="", show_hint=True):
+        if not hasattr(self, "api_models_combo"):
+            return
+        clean = []
+        for item in models or []:
+            model = str(item).strip()
+            if model and model not in clean:
+                clean.append(model)
+        selected = str(selected_model or "").strip()
+        if selected and selected not in clean:
+            clean.append(selected)
+        self.api_available_models = clean
+        self._api_models_updating = True
+        self.api_models_combo.remove_all()
+        self.api_models_combo.append("", "Auto-select first available model at request time")
+        for model in clean:
+            self.api_models_combo.append(model, model)
+        if selected and selected in clean:
+            self.api_models_combo.set_active_id(selected)
+        else:
+            self.api_models_combo.set_active(0)
+        self._api_models_updating = False
+        if show_hint:
+            if clean:
+                self.api_models_hint.set_text(
+                    f"{len(clean)} usable model(s) available from this provider. "
+                    "Select one above or leave Auto-select for request-time selection."
+                )
+            else:
+                self.api_models_hint.set_text(
+                    "No models fetched yet. Click Fetch models after entering provider and API key."
+                )
+
+    def _set_api_base_for_provider(self, provider_id, value=None):
+        provider_id = (provider_id or "").strip().lower()
+        mapped = PROVIDER_BASE_URLS.get(provider_id)
+        if mapped:
+            self.api_base_entry.set_text(mapped)
+            self.api_base_entry.set_editable(False)
+        else:
+            if value is not None:
+                self.api_base_entry.set_text(str(value))
+            self.api_base_entry.set_editable(True)
+
+    def _on_api_custom_provider_changed(self, _entry):
+        if self._api_combo_updating:
+            return
+        provider_id = self._effective_provider_id()
+        previous = self._last_effective_provider
+        mapped = PROVIDER_BASE_URLS.get(provider_id)
+        if provider_id != previous:
+            self._populate_api_models([], show_hint=True)
+        if mapped:
+            self._set_api_base_for_provider(provider_id)
+        elif previous in PROVIDER_BASE_URLS or not provider_id:
+            self._set_api_base_for_provider(provider_id, "")
+        else:
+            self._set_api_base_for_provider(provider_id, None)
+        self._last_effective_provider = provider_id
+        self._render_api_hints(provider_id)
+
+    def _apply_provider_config(self, cfg):
+        provider_id = str(cfg.get("provider") or "").strip().lower()
+        self._api_combo_updating = True
+        self.api_custom_provider_entry.set_text("")
+        if not provider_id:
+            self.api_provider_combo.set_active(0)
+        elif provider_id in PROVIDER_LABELS and provider_id != "custom":
+            self.api_provider_combo.set_active_id(provider_id)
+        else:
+            self.api_provider_combo.set_active_id("custom")
+            if provider_id != "custom":
+                self.api_custom_provider_entry.set_text(provider_id)
+        self._api_combo_updating = False
+        self._set_api_base_for_provider(
+            provider_id, str(cfg.get("base_url") or "")
+        )
+        self._last_effective_provider = provider_id
+        self._provider_key_saved = bool(cfg.get("has_api_key"))
+        self._provider_saved_provider = provider_id
+        self.api_key_entry.set_text("")
+        self._populate_api_models(
+            cfg.get("available_models") or [],
+            selected_model=str(cfg.get("model") or ""),
+            show_hint=True,
+        )
+        self._render_api_hints(provider_id)
+
+    def _on_api_provider_changed(self, combo):
+        if self._api_combo_updating:
+            return
+        provider_id = (combo.get_active_id() or "").strip().lower()
+        if provider_id and provider_id != "custom":
+            self._api_combo_updating = True
+            self.api_custom_provider_entry.set_text("")
+            self._api_combo_updating = False
+        # Clear the previous provider's model selection and apply the
+        # hardcoded base URL (or clear it for custom providers).
+        self._populate_api_models([], show_hint=True)
+        self._set_api_base_for_provider(provider_id, "")
+        self._last_effective_provider = provider_id
+        self._render_api_hints(provider_id)
+
+    def _reset_api_form(self):
+        self._api_combo_updating = True
+        self.api_provider_combo.set_active(0)
+        self.api_custom_provider_entry.set_text("")
+        self._api_combo_updating = False
+        self.api_key_entry.set_text("")
+        self.api_base_entry.set_editable(True)
+        self.api_base_entry.set_text("")
+        self._provider_key_saved = False
+        self._provider_saved_provider = ""
+        self._last_effective_provider = ""
+        self._api_fetching = False
+        self._populate_api_models([], selected_model="", show_hint=False)
+        self._render_api_hints("")
+
+    def clear_provider_config(self):
+        if not hasattr(self, "api_provider_combo"):
+            return
+        self._clear_api_messages()
+        self._api_generation += 1
+        generation = self._api_generation
+        self._api_fetching = False
+        self.api_fetch_btn.set_sensitive(True)
+        self.api_fetch_btn.set_label("Fetch models")
+        self.api_save_btn.set_sensitive(True)
+        self.api_save_btn.set_label("Verify & save configuration")
+        self.api_clear_btn.set_sensitive(False)
+        self.api_clear_btn.set_label("Clearing…")
+        self.api_status_label.set_text("Clearing saved API settings…")
+
+        def _worker():
+            res, err = ipc_call("provider.clear", {}, timeout=10)
+            GLib.idle_add(_done, res, err)
+
+        def _done(res, err):
+            if generation != self._api_generation:
+                return False
+            self.api_clear_btn.set_sensitive(True)
+            self.api_clear_btn.set_label("Clear all saved API settings")
+            self.api_status_label.set_text("")
+            self._clear_api_messages()
+            if err or not isinstance(res, dict):
+                self._show_api_error(err or "Failed to clear saved API settings")
+                return False
+            self._reset_api_form()
+            self._show_api_success(
+                "Cleared all saved API settings: provider, API key, model, and base URL."
+            )
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _clear_api_messages(self):
+        self._clear_box(self.api_error_box)
+        self._clear_box(self.api_success_box)
+        self.api_error_box.show_all()
+        self.api_success_box.show_all()
+
+    def _show_api_error(self, text):
+        self.api_error_box.pack_start(self._make_error_note(text), False, False, 0)
+        self.api_error_box.show_all()
+
+    def _show_api_success(self, text):
+        success = Gtk.Label(label=text)
+        success.set_halign(Gtk.Align.START)
+        success.set_xalign(0.0)
+        success.set_line_wrap(True)
+        success.get_style_context().add_class("success-note")
+        self.api_success_box.pack_start(success, False, False, 0)
+        self.api_success_box.show_all()
+
+    def load_provider_config(self):
+        if not hasattr(self, "api_provider_combo"):
+            return
+        cfg, err = ipc_call("provider.get", None, timeout=6)
+        self._clear_api_messages()
+        if err or not isinstance(cfg, dict):
+            self._show_api_error(err or "Failed to load provider configuration")
+            return
+        self._apply_provider_config(cfg)
+        if (
+            cfg.get("configured")
+            and cfg.get("has_api_key")
+            and not cfg.get("available_models")
+        ):
+            self.fetch_provider_models()
+
+    def fetch_provider_models(self):
+        if self._api_fetching:
+            return
+        self._clear_api_messages()
+        provider = self._effective_provider_id()
+        base_url = self.api_base_entry.get_text().strip()
+        api_key = self.api_key_entry.get_text().strip()
+        if not provider:
+            self._show_api_error("Provider is required.")
+            return
+        if not base_url:
+            self._show_api_error("Base URL is required.")
+            return
+        if not (base_url.startswith("http://") or base_url.startswith("https://")):
+            self._show_api_error("Base URL must start with http:// or https://.")
+            return
+        if not api_key and not (
+            self._provider_key_saved and provider == self._provider_saved_provider
+        ):
+            self._show_api_error(f"API key is required for provider '{provider}'.")
+            return
+
+        self._api_fetching = True
+        self._api_generation += 1
+        generation = self._api_generation
+        self.api_fetch_btn.set_sensitive(False)
+        self.api_fetch_btn.set_label("Fetching…")
+        self.api_status_label.set_text("Fetching available models from provider…")
+        body = {"provider": provider, "api_key": api_key, "base_url": base_url}
+
+        def _worker():
+            res, err = ipc_call("provider.models", body, timeout=60)
+            GLib.idle_add(_done, res, err)
+
+        def _done(res, err):
+            if generation != self._api_generation:
+                return False
+            self._api_fetching = False
+            self.api_fetch_btn.set_sensitive(True)
+            self.api_fetch_btn.set_label("Fetch models")
+            self.api_status_label.set_text("")
+            self._clear_api_messages()
+            if err or not isinstance(res, dict):
+                self._show_api_error(err or "Failed to fetch provider models")
+                return False
+            models = res.get("models") or []
+            selected = self.api_models_combo.get_active_id() or ""
+            self._populate_api_models(
+                models, selected_model=selected, show_hint=False
+            )
+            label = PROVIDER_LABELS.get(provider, provider)
+            if models:
+                self._show_api_success(
+                    f"Found {len(models)} usable model(s) for {label}. "
+                    "Choose one from the Model dropdown, or leave Auto-select for request-time selection."
+                )
+                self.api_models_hint.set_text(
+                    f"{len(models)} usable model(s) returned by {label}."
+                )
+            else:
+                self._show_api_error(
+                    f"{label} returned no usable chat models. Check the provider, key, and base URL."
+                )
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def save_provider_config(self):
+        if not hasattr(self, "api_provider_combo"):
+            return
+        self._clear_api_messages()
+        provider = self._effective_provider_id()
+        base_url = self.api_base_entry.get_text().strip()
+        api_key = self.api_key_entry.get_text().strip()
+        model = self.api_models_combo.get_active_id() or ""
+        if not provider:
+            self._show_api_error("Provider is required.")
+            return
+        if provider in PROVIDER_BASE_URLS:
+            base_url = PROVIDER_BASE_URLS[provider]
+        if not base_url:
+            self._show_api_error("Base URL is required.")
+            return
+        if not (base_url.startswith("http://") or base_url.startswith("https://")):
+            self._show_api_error("Base URL must start with http:// or https://.")
+            return
+        if not api_key and not (
+            self._provider_key_saved and provider == self._provider_saved_provider
+        ):
+            self._show_api_error(f"API key is required for provider '{provider}'.")
+            return
+
+        body = {
+            "provider": provider,
+            "api_key": api_key,
+            "model": model,
+            "base_url": base_url,
+        }
+        self.api_save_btn.set_sensitive(False)
+        self._api_generation += 1
+        generation = self._api_generation
+        self.api_save_btn.set_label("Verifying…")
+        self.api_status_label.set_text("Sending live verification request to provider…")
+
+        def _worker():
+            cfg, err = ipc_call("provider.update", body, timeout=90)
+            GLib.idle_add(_done, cfg, err)
+
+        def _done(cfg, err):
+            if generation != self._api_generation:
+                return False
+            self.api_save_btn.set_sensitive(True)
+            self.api_save_btn.set_label("Verify & save configuration")
+            self.api_status_label.set_text("")
+            self._clear_api_messages()
+            if err or not isinstance(cfg, dict):
+                self._show_api_error(err or "Failed to verify and save provider configuration")
+                return False
+            models = cfg.get("available_models") or list(self.api_available_models)
+            cfg = dict(cfg)
+            cfg["available_models"] = models
+            self._apply_provider_config(cfg)
+            label = PROVIDER_LABELS.get(provider, provider)
+            resolved = cfg.get("resolved_model") or cfg.get("model") or "auto-selected"
+            msg = f"Verified and saved: {label} · model {resolved}"
+            if models:
+                msg += f" · {len(models)} usable model(s) available"
+            self._show_api_success(msg)
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # ------------------------------------------------------------------
     # Resolution History page (with Search button)
     # ------------------------------------------------------------------
 
@@ -1572,7 +2623,26 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.refresh_overview()
         return True
 
-    def _set_daemon_status_ui(self, online, monitoring=False, version="", uptime_secs=0, err=None):
+    def _set_autostart_ui(self, enabled):
+        self.autostart_enabled = bool(enabled)
+        self.autostart_btn.set_label(
+            "Autostart: On" if self.autostart_enabled else "Autostart: Off"
+        )
+        self.autostart_btn.set_tooltip_text(
+            "Autostart is on — click to disable startup at login"
+            if self.autostart_enabled
+            else "Autostart is off — click to enable startup at login"
+        )
+
+    def _set_daemon_status_ui(
+        self,
+        online,
+        monitoring=False,
+        autostart=None,
+        version="",
+        uptime_secs=0,
+        err=None,
+    ):
         ctx = self.statusbar.get_style_context()
         dctx = self.status_dot.get_style_context()
         if online:
@@ -1586,6 +2656,14 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             mval.set_text("On" if monitoring else "Off")
             mval.get_style_context().add_class("on" if monitoring else "off")
             mval.get_style_context().remove_class("off" if monitoring else "on")
+            self.monitoring_enabled = bool(monitoring)
+            self.monitoring_toggle_btn.set_label(
+                "Pause monitoring" if monitoring else "Resume monitoring"
+            )
+            self.monitoring_toggle_btn.set_sensitive(True)
+            if autostart is not None:
+                self._set_autostart_ui(autostart)
+            self.autostart_btn.set_sensitive(True)
         else:
             ctx.remove_class("online")
             ctx.add_class("offline")
@@ -1597,6 +2675,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             mval.set_text("Off")
             mval.get_style_context().add_class("off")
             mval.get_style_context().remove_class("on")
+            self.monitoring_toggle_btn.set_sensitive(False)
+            self.autostart_btn.set_sensitive(False)
 
     def refresh_overview(self):
         status, err = ipc_call("daemon.status", None, timeout=4)
@@ -1612,6 +2692,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self._set_daemon_status_ui(
             online,
             monitoring=monitoring,
+            autostart=status.get("autostart"),
             version=status.get("version", ""),
             uptime_secs=status.get("uptime_secs", 0),
         )
@@ -1629,6 +2710,15 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.stat_values["critical"].set_text(str(counts["critical"]))
             self.stat_values["error"].set_text(str(counts["error"]))
             self.stat_values["warning"].set_text(str(counts["warning"]))
+            kernel_events, kernel_err = ipc_call("kernel.list", {"limit": 500}, timeout=4)
+            if not kernel_err and isinstance(kernel_events, list):
+                kernel_clean = [
+                    e for e in kernel_events
+                    if not is_noise_message(e.get("original_message") or e.get("message") or "")
+                ]
+                self.stat_values["kernel"].set_text(str(len(kernel_clean)))
+            else:
+                self.stat_values["kernel"].set_text("—")
             self.env_label.set_text(
                 f"Daemon v{status.get('version', '0.1.0')}  ·  "
                 f"Monitoring {'enabled' if monitoring else 'disabled'}  ·  "
@@ -1639,6 +2729,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.stat_values["critical"].set_text(str(status.get("critical", 0)))
             self.stat_values["error"].set_text(str(status.get("error", 0)))
             self.stat_values["warning"].set_text(str(status.get("warning", 0)))
+            self.stat_values["kernel"].set_text("—")
             self.env_label.set_text(
                 f"Daemon v{status.get('version', '0.1.0')}  ·  "
                 f"Monitoring {'enabled' if monitoring else 'disabled'}"
@@ -1653,6 +2744,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 False,
                 0,
             )
+            self.recent_box.show_all()
             return
         for inc in items:
             self.recent_box.pack_start(
@@ -1663,54 +2755,57 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             )
         self.recent_box.show_all()
 
-    def load_incidents(self):
-        result, err = ipc_call("incidents.list", None, timeout=6)
+    def load_incidents(self, query=None):
+        params = {"limit": 200}
+        if query:
+            params["query"] = query
+        result, err = ipc_call("incidents.list", params, timeout=8)
+        self._clear_box(self.incident_list_box)
         if err:
-            self._clear_box(self.incident_list_box)
             self.incident_list_box.pack_start(self._make_error_note(err), False, False, 0)
+            self.incident_list_box.show_all()
             self.inc_count_label.set_text("Failed to load incidents")
             return
         raw = result if isinstance(result, list) else (result or {}).get("incidents", [])
-        self.incidents = [i for i in raw if not is_noise_message(i.get("title", ""))]
+        clean = [i for i in raw if not is_noise_message(i.get("title", ""))]
+        if query:
+            self.incident_results = clean
+        else:
+            self.incidents = clean
+            self.incident_results = clean
+            self._render_recent_incidents(clean[:5])
+            self._refresh_ai_picker()
         self.render_incidents()
-        self._render_recent_incidents(self.incidents[:5])
-        self._refresh_ai_picker()
 
     def render_incidents(self):
         self._clear_box(self.incident_list_box)
-        query = self.inc_search.get_text().strip().lower()
+        query = self.inc_search.get_text().strip()
         sev_filter = self.inc_severity_combo.get_active_id() or "all"
 
         filtered = []
-        for inc in self.incidents:
+        for inc in self.incident_results:
             sev = normalize_severity(inc.get("severity"))
             if sev_filter != "all" and sev != sev_filter:
                 continue
-            if query:
-                hay = " ".join([
-                    str(inc.get("title") or ""),
-                    str(inc.get("application") or ""),
-                    str(inc.get("service") or ""),
-                    str(inc.get("severity") or ""),
-                    str(inc.get("status") or ""),
-                ]).lower()
-                if query not in hay:
-                    continue
             filtered.append(inc)
 
+        suffix = f" matching “{query}”" if query else ""
         self.inc_count_label.set_text(
-            f"Showing {len(filtered)} of {len(self.incidents)} incident(s)"
+            f"Showing {len(filtered)} of {len(self.incident_results)} incident(s){suffix}"
         )
 
         if not filtered:
             self.incident_list_box.pack_start(
                 self._make_empty(
-                    "No incidents match your filter. Only genuine warnings and errors are shown."
+                    "No incidents match your search. Only genuine non-kernel warnings and errors are shown."
+                    if query
+                    else "No incidents match your filter. Only genuine non-kernel warnings and errors are shown."
                 ),
                 False,
                 False,
                 0,
             )
+            self.incident_list_box.show_all()
             return
 
         for inc in filtered:
@@ -1719,11 +2814,11 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.incident_list_box.show_all()
 
     # ------------------------------------------------------------------
-    # Color-coded incident card + expandable vertical timeline
+    # Color-coded incident card (click to expand complete error)
     # ------------------------------------------------------------------
 
     def _make_incident_card(self, inc, compact=False, allow_timeline=True, on_click=None):
-        inc_id = inc.get("id", "")
+        inc_id = str(inc.get("id", ""))
         sev = normalize_severity(inc.get("severity"))
         status = str(inc.get("status") or "open").lower()
         title_str = str(inc.get("title") or "Unknown incident")
@@ -1732,10 +2827,6 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         duration = format_duration(first_seen, last_seen)
         count = inc.get("event_count", 0)
         origin = inc.get("service") or inc.get("application") or (inc.get("fingerprint") or "")[:12]
-
-        event_box = Gtk.EventBox()
-        event_box.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        set_pointer_cursor(event_box)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         ctx = card.get_style_context()
@@ -1746,7 +2837,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         if self.selected_incident_id and inc_id == self.selected_incident_id:
             ctx.add_class("selected")
 
-        # Top row: title + severity/status badges
+        # Header content shared by compact and expandable cards.
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         title_lbl = Gtk.Label(label=title_str)
         title_lbl.set_halign(Gtk.Align.START)
@@ -1759,9 +2851,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         top.pack_end(self._make_badge(sev, sev), False, False, 0)
         if not compact:
             top.pack_end(self._make_badge(status, "status"), False, False, 0)
-        card.pack_start(top, False, False, 0)
+        header.pack_start(top, False, False, 0)
 
-        # Compact timeline summary strip (First seen -> Last seen | duration | count | source)
         tl_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         tl_strip.get_style_context().add_class("timeline-pill")
         dot = Gtk.Label(label="●")
@@ -1785,56 +2876,190 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         meta_right = Gtk.Label(label=f"{count} event(s) · {origin}")
         meta_right.get_style_context().add_class("meta-text")
         tl_strip.pack_end(meta_right, False, False, 0)
-        card.pack_start(tl_strip, False, False, 0)
+        header.pack_start(tl_strip, False, False, 0)
 
-        # Action row for full incident cards
-        timeline_container = None
-        if allow_timeline:
-            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            tl_expanded = inc_id in self.expanded_timelines
+        if compact:
+            card.pack_start(header, False, False, 0)
+            click_area = Gtk.EventBox()
+            click_area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            set_pointer_cursor(click_area)
+            click_area.add(card)
+            if on_click is not None:
+                click_area.connect(
+                    "button-press-event",
+                    lambda _w, _e, i=inc_id: (on_click(i), True)[1],
+                )
+            else:
+                click_area.connect(
+                    "button-press-event",
+                    lambda _w, _e, i=inc_id: (self.select_incident(i, switch_tab=True), True)[1],
+                )
+            return click_area
 
-            tl_btn = Gtk.Button(label="Hide Timeline" if tl_expanded else "Timeline")
-            tl_btn.get_style_context().add_class("btn-small")
-            set_pointer_cursor(tl_btn)
+        expanded = inc_id in self.expanded_incidents
+        hint_lbl = Gtk.Label(
+            label="Click to collapse complete error" if expanded
+            else "Click incident to expand complete error"
+        )
+        hint_lbl.set_halign(Gtk.Align.START)
+        hint_lbl.set_xalign(0.0)
+        hint_lbl.get_style_context().add_class("meta-text")
+        header.pack_start(hint_lbl, False, False, 0)
 
-            inv_btn = Gtk.Button(label="Investigate with AI →")
-            inv_btn.get_style_context().add_class("btn-small")
-            inv_btn.connect("clicked", lambda _b, i=inc_id: self.select_incident(i, switch_tab=True))
-            set_pointer_cursor(inv_btn)
+        click_area = Gtk.EventBox()
+        click_area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        set_pointer_cursor(click_area)
+        click_area.add(header)
+        card.pack_start(click_area, False, False, 0)
 
-            actions.pack_start(tl_btn, False, False, 0)
-            actions.pack_start(inv_btn, False, False, 0)
-            card.pack_start(actions, False, False, 0)
+        details_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        details_container.hide()
+        card.pack_start(details_container, False, False, 0)
 
-            timeline_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            timeline_container.set_no_show_all(True)
-            card.pack_start(timeline_container, False, False, 0)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        inv_btn = Gtk.Button(label="Investigate with AI →")
+        inv_btn.get_style_context().add_class("btn-small")
+        inv_btn.connect("clicked", lambda _b, i=inc_id: self.select_incident(i, switch_tab=True))
+        set_pointer_cursor(inv_btn)
+        actions.pack_start(inv_btn, False, False, 0)
+        card.pack_start(actions, False, False, 0)
 
-            def _toggle_timeline(_btn):
-                if inc_id in self.expanded_timelines:
-                    self.expanded_timelines.discard(inc_id)
-                    tl_btn.set_label("Timeline")
-                    timeline_container.hide()
-                else:
-                    self.expanded_timelines.add(inc_id)
-                    tl_btn.set_label("Hide Timeline")
-                    self._populate_timeline_async(inc, timeline_container)
-                    timeline_container.show()
+        if expanded:
+            self._populate_incident_details_async(inc, details_container)
+            details_container.show_all()
 
-            tl_btn.connect("clicked", _toggle_timeline)
-            if tl_expanded:
-                self._populate_timeline_async(inc, timeline_container)
-                timeline_container.show()
+        def _toggle(_w, _e):
+            if inc_id in self.expanded_incidents:
+                self.expanded_incidents.discard(inc_id)
+                self._clear_box(details_container)
+                details_container.hide()
+                hint_lbl.set_text("Click incident to expand complete error")
+            else:
+                self.expanded_incidents.add(inc_id)
+                hint_lbl.set_text("Click to collapse complete error")
+                self._populate_incident_details_async(inc, details_container)
+                details_container.show_all()
+            return True
 
-        event_box.add(card)
-        if on_click is not None:
-            event_box.connect("button-press-event", lambda _w, _e: (on_click(inc_id), True)[1])
-        else:
-            event_box.connect(
-                "button-press-event",
-                lambda _w, _e, i=inc_id: (self.select_incident(i, switch_tab=True), True)[1],
+        click_area.connect("button-press-event", _toggle)
+        return card
+
+    def _populate_incident_details_async(self, inc, container):
+        inc_id = str(inc.get("id", ""))
+        self._clear_box(container)
+
+        if inc_id in self.incident_details_cache:
+            self._render_incident_full_details(inc, self.incident_details_cache[inc_id], container)
+            return
+
+        loading = Gtk.Label(label="Loading complete error details…")
+        loading.set_halign(Gtk.Align.START)
+        loading.get_style_context().add_class("meta-text")
+        container.pack_start(loading, False, False, 0)
+        container.show_all()
+
+        def _worker():
+            detail, err = ipc_call("incidents.get", {"id": inc_id}, timeout=6)
+            GLib.idle_add(_finish, detail, err)
+
+        def _finish(detail, err):
+            if not container.get_parent() or inc_id not in self.expanded_incidents:
+                self._clear_box(container)
+                return False
+            self._clear_box(container)
+            if not err and isinstance(detail, dict):
+                self.incident_details_cache[inc_id] = detail
+                self._render_incident_full_details(inc, detail, container)
+            else:
+                self._render_incident_full_details(
+                    inc, {"events": [], "diagnoses": []}, container
+                )
+            container.show_all()
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _render_incident_full_details(self, inc, detail, container):
+        events = [
+            ev
+            for ev in (detail.get("events") or [])
+            if not is_noise_message(ev.get("original_message") or ev.get("message") or "")
+        ]
+        diagnoses = detail.get("diagnoses") or []
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        panel.get_style_context().add_class("timeline-panel")
+
+        hdr = Gtk.Label(
+            label=f"COMPLETE ERROR DETAILS  ·  {len(events)} event(s)"
+            + (f"  ·  {len(diagnoses)} diagnosis(es)" if diagnoses else "")
+        )
+        hdr.set_halign(Gtk.Align.START)
+        hdr.get_style_context().add_class("block-label")
+        panel.pack_start(hdr, False, False, 0)
+
+        if not events:
+            empty = Gtk.Label(label="No event payloads returned for this incident.")
+            empty.set_halign(Gtk.Align.START)
+            empty.get_style_context().add_class("meta-text")
+            panel.pack_start(empty, False, False, 0)
+
+        for ev in events:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            row.get_style_context().add_class("timeline-entry")
+
+            ev_sev = normalize_severity(ev.get("priority"))
+            meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            ts_lbl = Gtk.Label(label=format_time(ev.get("timestamp")))
+            ts_lbl.get_style_context().add_class("log-time")
+            meta.pack_start(ts_lbl, False, False, 0)
+            meta.pack_start(self._make_badge(ev_sev, ev_sev), False, False, 0)
+            origin_bits = [
+                str(x) for x in [
+                    ev.get("source"),
+                    ev.get("application"),
+                    ev.get("service"),
+                    f"pid {ev.get('pid')}" if ev.get("pid") else None,
+                ] if x
+            ]
+            if origin_bits:
+                origin_lbl = Gtk.Label(label=" · ".join(origin_bits))
+                origin_lbl.get_style_context().add_class("meta-text")
+                meta.pack_start(origin_lbl, False, False, 0)
+            row.pack_start(meta, False, False, 0)
+
+            msg = Gtk.Label(
+                label=str(ev.get("original_message") or ev.get("normalized_message") or ev.get("message") or "")
             )
-        return event_box
+            msg.set_halign(Gtk.Align.START)
+            msg.set_xalign(0.0)
+            msg.set_line_wrap(True)
+            msg.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            msg.set_selectable(True)
+            msg.get_style_context().add_class("mono-text")
+            row.pack_start(msg, False, False, 0)
+            panel.pack_start(row, False, False, 0)
+
+        for d in diagnoses:
+            diag = d.get("diagnosis") or {}
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            row.get_style_context().add_class("timeline-entry")
+            row.get_style_context().add_class("ai")
+            h = Gtk.Label(label="AI DIAGNOSIS")
+            h.set_halign(Gtk.Align.START)
+            h.get_style_context().add_class("block-label")
+            row.pack_start(h, False, False, 0)
+            rc = Gtk.Label(label=str(diag.get("root_cause") or "—"))
+            rc.set_halign(Gtk.Align.START)
+            rc.set_xalign(0.0)
+            rc.set_line_wrap(True)
+            rc.set_selectable(True)
+            rc.get_style_context().add_class("body-text")
+            row.pack_start(rc, False, False, 0)
+            panel.pack_start(row, False, False, 0)
+
+        container.pack_start(panel, False, False, 0)
+        container.show_all()
 
     def _populate_timeline_async(self, inc, container):
         inc_id = inc.get("id", "")
@@ -1856,6 +3081,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         def _finish(detail, err):
             if not container.get_parent():
+                self._clear_box(container)
                 return False
             self._clear_box(container)
             if not err and isinstance(detail, dict):
@@ -1933,7 +3159,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 "ai",
                 ts,
                 f"AI DIAGNOSIS · {conf}% confidence",
-                diag.get("root_cause") or "Investigated with Groq",
+                diag.get("root_cause") or "Investigated with AI",
                 True,
             ))
 
@@ -2122,6 +3348,16 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.ai_picker_list.pack_start(card, False, False, 0)
         self.ai_picker_list.show_all()
 
+    def _clear_ai_search(self):
+        self.ai_search.set_text("")
+        self.selected_incident_id = None
+        self.one_line_fix_text = ""
+        self._clear_box(self.ai_error_box)
+        self._clear_box(self.ai_result_body)
+        self.ai_result_panel.hide()
+        self._refresh_ai_picker()
+        self._render_ai_selected()
+
     def _on_ai_combo_changed(self, combo):
         if self._combo_updating:
             return
@@ -2207,7 +3443,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_result_panel.hide()
         self._investigating = True
         self.ai_run_btn.set_sensitive(False)
-        self.ai_run_btn.set_label("Investigating with Groq…")
+        self.ai_run_btn.set_label("Investigating…")
         self.ai_status_label.set_text("Redacting context locally and querying AI…")
 
         def _worker():
@@ -2250,8 +3486,9 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _render_diagnosis(self, d):
-        self._clear_box(self.ai_result_body)
+    def _render_diagnosis(self, d, target=None):
+        target = target if target is not None else self.ai_result_body
+        self._clear_box(target)
 
         def add_text_block(heading, text):
             blk = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -2266,7 +3503,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             p.set_selectable(True)
             p.get_style_context().add_class("body-text")
             blk.pack_start(p, False, False, 0)
-            self.ai_result_body.pack_start(blk, False, False, 0)
+            target.pack_start(blk, False, False, 0)
 
         def add_list_block(heading, items):
             blk = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -2288,12 +3525,11 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 empty.set_halign(Gtk.Align.START)
                 empty.get_style_context().add_class("muted-text")
                 blk.pack_start(empty, False, False, 0)
-            self.ai_result_body.pack_start(blk, False, False, 0)
+            target.pack_start(blk, False, False, 0)
 
         add_text_block("Root cause", d.get("root_cause"))
         add_text_block("Summary", d.get("summary"))
 
-        # Confidence bar
         conf_raw = float(d.get("confidence") or 0.0)
         if conf_raw <= 1.0:
             conf_pct = max(0, min(100, round(conf_raw * 100)))
@@ -2307,32 +3543,33 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         bar.set_fraction(conf_pct / 100.0)
         cblk.pack_start(ch, False, False, 0)
         cblk.pack_start(bar, False, False, 0)
-        self.ai_result_body.pack_start(cblk, False, False, 0)
+        target.pack_start(cblk, False, False, 0)
 
         add_list_block("Evidence", d.get("evidence") or [])
         solutions = d.get("solutions") or []
         add_list_block("Suggested solutions", solutions)
         add_list_block("How to verify", d.get("verification_steps") or [])
 
-        # One-line fix box with Copy button
-        one_line = " ; ".join(str(s) for s in solutions if str(s).strip())
+        one_line = build_one_line_fix(d)
         self.one_line_fix_text = one_line
 
         fix_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         fix_box.get_style_context().add_class("oneline-fix")
         fhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        ftitle = Gtk.Label(label="ONE-LINE FIX")
+        ftitle = Gtk.Label(label="ONE-LINE FIX (paste-ready bash)")
         ftitle.set_halign(Gtk.Align.START)
         ftitle.get_style_context().add_class("oneline-title")
         copy_btn = Gtk.Button(label="Copy")
         copy_btn.get_style_context().add_class("copy-btn")
-        copy_btn.connect("clicked", lambda b: self._copy_text(self.one_line_fix_text, b))
+        copy_btn.connect("clicked", lambda b: self._copy_text(one_line, b))
         set_pointer_cursor(copy_btn)
         fhdr.pack_start(ftitle, True, True, 0)
         fhdr.pack_end(copy_btn, False, False, 0)
         fix_box.pack_start(fhdr, False, False, 0)
 
-        fix_lbl = Gtk.Label(label=one_line or "—")
+        fix_lbl = Gtk.Label(
+            label=one_line or "No executable shell command was returned by the provider."
+        )
         fix_lbl.set_halign(Gtk.Align.START)
         fix_lbl.set_xalign(0.0)
         fix_lbl.set_line_wrap(True)
@@ -2341,9 +3578,15 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         fix_lbl.get_style_context().add_class("fix-code")
         fix_box.pack_start(fix_lbl, False, False, 0)
 
-        self.ai_result_body.pack_start(fix_box, False, False, 0)
-        self.ai_result_panel.set_no_show_all(False)
-        self.ai_result_panel.show_all()
+        target.pack_start(fix_box, False, False, 0)
+        if target is self.ai_result_body:
+            self.ai_result_panel.set_no_show_all(False)
+            self.ai_result_panel.show_all()
+        else:
+            target.show_all()
+
+    def _render_diagnosis_into(self, d, target):
+        self._render_diagnosis(d, target)
 
     def _copy_text(self, text, btn):
         if not text:
@@ -2457,9 +3700,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             rc.get_style_context().add_class("body-text")
             card.pack_start(rc, False, False, 0)
 
-            solutions = diag.get("solutions") or []
-            if solutions:
-                fix = " ; ".join(str(s) for s in solutions if str(s).strip())
+            fix = build_one_line_fix(diag)
+            if fix:
                 fix_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 fix_row.get_style_context().add_class("timeline-pill")
                 fix_lbl = Gtk.Label(label=fix)

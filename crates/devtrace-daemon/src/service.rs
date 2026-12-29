@@ -3,17 +3,17 @@
 //! Owns the full pipeline: collectors (background threads) feed event batches
 //! over a channel; the daemon normalizes/fingerprints them (engine), persists
 //! them (storage), groups them into incidents, and serves everything over the
-//! IPC socket for the desktop/web UI. AI investigations are served through the
-//! same IPC socket and always redact sensitive data before calling Groq.
+//! IPC socket for the native desktop UI. AI investigations are served through the
+//! same IPC socket and always redact sensitive data before calling the
+//! user-configured AI provider.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use devtrace_collector::{
     spawn_collector, Collector, DisabledCollector, JournalCollector, PacmanLogCollector,
 };
-use devtrace_common::{Config, DevTraceError, Event, Incident, Result, Severity};
+use devtrace_common::{Config, DevTraceError, Event, Incident, Result, Severity, Source};
 use devtrace_engine::Engine;
 use devtrace_ipc::IpcServer;
 use devtrace_storage::Database;
@@ -33,8 +33,8 @@ pub struct Daemon {
 impl Daemon {
     /// Create a new daemon, loading config and initializing storage.
     pub async fn new() -> Result<Self> {
-        let config = Config::load(None)
-            .map_err(|e| DevTraceError::Config(format!("load config: {e}")))?;
+        let config =
+            Config::load(None).map_err(|e| DevTraceError::Config(format!("load config: {e}")))?;
 
         // Resolve the database path: config value if set, otherwise the XDG
         // data home directory.
@@ -62,30 +62,30 @@ impl Daemon {
 
         let mut collectors: Vec<Box<dyn Collector>> = Vec::new();
 
-        if config.monitoring.enabled {
-            if config.monitoring.journal_system {
-                match JournalCollector::new_system(&state_dir) {
-                    Ok(c) => collectors.push(Box::new(c)),
-                    Err(e) => warn!("system journal collector unavailable: {e}"),
-                }
+        // Build collectors for every configured source even if monitoring starts
+        // paused, so the user can toggle monitoring on/off at runtime.
+        if config.monitoring.journal_system {
+            match JournalCollector::new_system(&state_dir) {
+                Ok(c) => collectors.push(Box::new(c)),
+                Err(e) => warn!("system journal collector unavailable: {e}"),
             }
-            if config.monitoring.journal_user {
-                match JournalCollector::new_user(&state_dir) {
-                    Ok(c) => collectors.push(Box::new(c)),
-                    Err(e) => warn!("user journal collector unavailable: {e}"),
-                }
+        }
+        if config.monitoring.journal_user {
+            match JournalCollector::new_user(&state_dir) {
+                Ok(c) => collectors.push(Box::new(c)),
+                Err(e) => warn!("user journal collector unavailable: {e}"),
             }
-            if config.monitoring.journal_kernel {
-                match JournalCollector::new_kernel(&state_dir) {
-                    Ok(c) => collectors.push(Box::new(c)),
-                    Err(e) => warn!("kernel journal collector unavailable: {e}"),
-                }
+        }
+        if config.monitoring.journal_kernel {
+            match JournalCollector::new_kernel(&state_dir) {
+                Ok(c) => collectors.push(Box::new(c)),
+                Err(e) => warn!("kernel journal collector unavailable: {e}"),
             }
-            if config.monitoring.pacman_log {
-                match PacmanLogCollector::new(&state_dir) {
-                    Ok(c) => collectors.push(Box::new(c)),
-                    Err(e) => warn!("pacman log collector unavailable: {e}"),
-                }
+        }
+        if config.monitoring.pacman_log {
+            match PacmanLogCollector::new(&state_dir) {
+                Ok(c) => collectors.push(Box::new(c)),
+                Err(e) => warn!("pacman log collector unavailable: {e}"),
             }
         }
 
@@ -111,9 +111,13 @@ impl Daemon {
     pub async fn run(mut self) -> Result<()> {
         info!("devtrace daemon running (press Ctrl-C to stop)");
 
-        // 1. Start the IPC server so the UI can connect immediately.
+        // 1. Start the IPC server so the UI can connect immediately. The paused
+        //    flag is shared with collectors and toggled via `monitoring.set`.
         let socket_path = ipc_socket_path()?;
-        let handler = DaemonIpcHandler::new(self.database.clone(), self.config.monitoring.enabled);
+        let paused = Arc::new(std::sync::atomic::AtomicBool::new(
+            !self.config.monitoring.enabled,
+        ));
+        let handler = DaemonIpcHandler::new(self.database.clone(), paused.clone());
         let ipc = IpcServer::bind(&socket_path, handler).await?;
         tokio::spawn(async move {
             if let Err(e) = ipc.run().await {
@@ -125,7 +129,6 @@ impl Daemon {
         //    blocks efficiently (sd_journal_wait / file polling) and forwards
         //    batches of new events over the channel.
         let (tx, mut rx) = mpsc::channel::<Vec<Event>>(256);
-        let paused = Arc::new(AtomicBool::new(false));
         let poll_interval = Duration::from_secs(2);
 
         let collectors = std::mem::take(&mut self.collectors);
@@ -154,22 +157,46 @@ impl Daemon {
                                 }
                             }
 
-                            // Only genuine warning-or-worse events become incidents;
-                            // informational events and benign shell prompt/exit-0
-                            // artifacts remain out of the incidents list.
-                            let notable: Vec<Event> = processed
+                            // Kernel events are isolated into their own incidents (including
+                            // info-level kernel messages) and are hidden from the normal
+                            // incidents/log views. Normal incidents only include genuine
+                            // warning-or-worse non-kernel events.
+                            let non_kernel: Vec<Event> = processed
                                 .iter()
                                 .filter(|e| {
-                                    self.engine.severity(e).rank() >= Severity::Warning.rank()
+                                    e.source != Source::KernelJournal
+                                        && self.engine.severity(e).rank()
+                                            >= Severity::Warning.rank()
+                                        && !devtrace_engine::is_noise_message(&e.original_message)
+                                })
+                                .cloned()
+                                .collect();
+                            let kernel: Vec<Event> = processed
+                                .iter()
+                                .filter(|e| {
+                                    e.source == Source::KernelJournal
                                         && !devtrace_engine::is_noise_message(&e.original_message)
                                 })
                                 .cloned()
                                 .collect();
 
-                            let incidents = self.engine.group(&notable);
+                            let mut incidents = self.engine.group(&non_kernel);
+                            if !kernel.is_empty() {
+                                incidents.extend(self.engine.group(&kernel));
+                            }
                             for incident in &incidents {
+                                let source_events: &[Event] = if incident
+                                    .fingerprint
+                                    .is_empty()
+                                {
+                                    &non_kernel
+                                } else if kernel.iter().any(|e| e.fingerprint == incident.fingerprint) {
+                                    &kernel
+                                } else {
+                                    &non_kernel
+                                };
                                 if let Err(e) =
-                                    upsert_incident(&self.database, incident, &notable).await
+                                    upsert_incident(&self.database, incident, source_events).await
                                 {
                                     warn!("failed to store incident: {e}");
                                 }

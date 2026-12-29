@@ -162,10 +162,45 @@ impl Database {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| {
-            devtrace_common::DevTraceError::Database(format!("count incidents: {e}"))
-        })?;
+        .map_err(|e| devtrace_common::DevTraceError::Database(format!("count incidents: {e}")))?;
         Ok(rows)
+    }
+
+    /// Delete every stored log, incident, diagnosis, fix, and history entry.
+    ///
+    /// Settings (including AI provider configuration) and collection cursors
+    /// are preserved. Returns `(events_deleted, incidents_deleted)`.
+    pub async fn clear_all_logs(&self) -> Result<(u64, u64)> {
+        let mut tx = self.pool.begin().await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("begin clear logs: {e}"))
+        })?;
+        for table in [
+            "fix_history",
+            "fix_proposals",
+            "diagnoses",
+            "incident_events",
+        ] {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    devtrace_common::DevTraceError::Database(format!("clear {table}: {e}"))
+                })?;
+        }
+        let incidents = sqlx::query("DELETE FROM incidents")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                devtrace_common::DevTraceError::Database(format!("clear incidents: {e}"))
+            })?;
+        let events = sqlx::query("DELETE FROM events")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| devtrace_common::DevTraceError::Database(format!("clear events: {e}")))?;
+        tx.commit().await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("commit clear logs: {e}"))
+        })?;
+        Ok((events.rows_affected(), incidents.rows_affected()))
     }
 
     /// Apply retention policy: delete events older than retention_days.
@@ -216,6 +251,179 @@ impl Database {
         Ok(rows.into_iter().map(|r| r.into()).collect())
     }
 
+    /// List incidents excluding any incident that has at least one event from
+    /// `exclude_source` linked to it.
+    pub async fn list_incidents_excluding_source(
+        &self,
+        exclude_source: Source,
+        status: Option<devtrace_common::IncidentStatus>,
+        severity: Option<devtrace_common::Severity>,
+        limit: i64,
+    ) -> Result<Vec<Incident>> {
+        let mut sql = String::from(
+            "SELECT id, title, severity, status, fingerprint, first_seen, last_seen, event_count, application, service FROM incidents WHERE NOT EXISTS (SELECT 1 FROM incident_events ie JOIN events e ON e.id = ie.event_id WHERE ie.incident_id = incidents.id AND e.source = ?1)",
+        );
+        let mut idx = 2;
+        if status.is_some() {
+            sql.push_str(&format!(" AND status = ?{idx}"));
+            idx += 1;
+        }
+        if severity.is_some() {
+            sql.push_str(&format!(" AND severity = ?{idx}"));
+            idx += 1;
+        }
+        sql.push_str(&format!(" ORDER BY last_seen DESC LIMIT ?{idx}"));
+        let mut q = sqlx::query_as::<_, IncidentRow>(&sql).bind(exclude_source.to_string());
+        if let Some(s) = status {
+            q = q.bind(s.to_string());
+        }
+        if let Some(s) = severity {
+            q = q.bind(s.to_string());
+        }
+        q = q.bind(limit);
+        let rows = q.fetch_all(&self.pool).await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!(
+                "list incidents excluding source: {e}"
+            ))
+        })?;
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+
+    /// Search non-kernel incidents by title/application/service or the full
+    /// text of any linked event, excluding incidents linked to `exclude_source`.
+    pub async fn search_incidents_excluding_source(
+        &self,
+        query: Option<&str>,
+        exclude_source: Source,
+        status: Option<devtrace_common::IncidentStatus>,
+        severity: Option<devtrace_common::Severity>,
+        limit: i64,
+    ) -> Result<Vec<Incident>> {
+        let mut sql = String::from(
+            "SELECT i.id, i.title, i.severity, i.status, i.fingerprint, i.first_seen, i.last_seen, i.event_count, i.application, i.service FROM incidents i WHERE NOT EXISTS (SELECT 1 FROM incident_events ie JOIN events e ON e.id = ie.event_id WHERE ie.incident_id = i.id AND e.source = ?1)",
+        );
+        let mut idx = 2;
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(query) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            let like = format!("%{query}%");
+            sql.push_str(&format!(
+                " AND (i.title LIKE ?{idx} OR i.application LIKE ?{idx} OR i.service LIKE ?{idx} OR EXISTS (SELECT 1 FROM incident_events ie2 JOIN events e2 ON e2.id = ie2.event_id WHERE ie2.incident_id = i.id AND e2.message LIKE ?{idx}))"
+            ));
+            binds.push(like);
+            idx += 1;
+        }
+        if let Some(s) = status {
+            sql.push_str(&format!(" AND i.status = ?{idx}"));
+            binds.push(s.to_string());
+            idx += 1;
+        }
+        if let Some(s) = severity {
+            sql.push_str(&format!(" AND i.severity = ?{idx}"));
+            binds.push(s.to_string());
+            idx += 1;
+        }
+        sql.push_str(&format!(" ORDER BY i.last_seen DESC LIMIT ?{idx}"));
+        let mut q = sqlx::query_as::<_, IncidentRow>(&sql).bind(exclude_source.to_string());
+        for b in &binds {
+            q = q.bind(b);
+        }
+        q = q.bind(limit);
+        let rows = q.fetch_all(&self.pool).await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("search incidents: {e}"))
+        })?;
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+
+    /// List incidents that have at least one event from `source` linked.
+    pub async fn list_incidents_with_source(
+        &self,
+        source: Source,
+        limit: i64,
+    ) -> Result<Vec<Incident>> {
+        let rows = sqlx::query_as::<_, IncidentRow>(
+            "SELECT DISTINCT i.id, i.title, i.severity, i.status, i.fingerprint, i.first_seen, i.last_seen, i.event_count, i.application, i.service FROM incidents i JOIN incident_events ie ON ie.incident_id = i.id JOIN events e ON e.id = ie.event_id WHERE e.source = ?1 ORDER BY i.last_seen DESC LIMIT ?2",
+        )
+        .bind(source.to_string())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("list incidents with source: {e}"))
+        })?;
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+
+    /// Get a single event by id.
+    pub async fn get_event(&self, id: Uuid) -> Result<Option<Event>> {
+        let row = sqlx::query_as::<_, EventRow>(
+            "SELECT id, source, timestamp, priority, application, service, pid, message, fingerprint, metadata FROM events WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| devtrace_common::DevTraceError::Database(format!("get event: {e}")))?;
+        Ok(row.map(|r| r.into()))
+    }
+
+    /// Find the incident linked to an event, if any.
+    pub async fn find_incident_for_event(&self, event_id: Uuid) -> Result<Option<Incident>> {
+        let row = sqlx::query_as::<_, IncidentRow>(
+            "SELECT i.id, i.title, i.severity, i.status, i.fingerprint, i.first_seen, i.last_seen, i.event_count, i.application, i.service FROM incidents i JOIN incident_events ie ON ie.incident_id = i.id WHERE ie.event_id = ?1 LIMIT 1",
+        )
+        .bind(event_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("find incident for event: {e}"))
+        })?;
+        Ok(row.map(|r| r.into()))
+    }
+
+    /// Search events excluding one source.
+    pub async fn search_events_excluding_source(
+        &self,
+        query: Option<&str>,
+        exclude_source: Source,
+        limit: i64,
+    ) -> Result<Vec<Event>> {
+        let mut sql = String::from(
+            "SELECT id, source, timestamp, priority, application, service, pid, message, fingerprint, metadata FROM events WHERE source != ?1",
+        );
+        if query.is_some() {
+            sql.push_str(" AND message LIKE ?2");
+        }
+        sql.push_str(" ORDER BY timestamp DESC LIMIT ?3");
+        // Use named-numbered binds to keep it simple when query is optional.
+        if query.is_none() {
+            sql = String::from(
+                "SELECT id, source, timestamp, priority, application, service, pid, message, fingerprint, metadata FROM events WHERE source != ?1 ORDER BY timestamp DESC LIMIT ?2",
+            );
+            let rows = sqlx::query_as::<_, EventRow>(&sql)
+                .bind(exclude_source.to_string())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| {
+                    devtrace_common::DevTraceError::Database(format!(
+                        "search events excluding source: {e}"
+                    ))
+                })?;
+            return Ok(rows.into_iter().map(|r| r.into()).collect());
+        }
+        let rows = sqlx::query_as::<_, EventRow>(&sql)
+            .bind(exclude_source.to_string())
+            .bind(format!("%{}%", query.unwrap_or("")))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| {
+                devtrace_common::DevTraceError::Database(format!(
+                    "search events excluding source: {e}"
+                ))
+            })?;
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+
     /// Get a single incident by id.
     pub async fn get_incident(&self, id: Uuid) -> Result<Option<Incident>> {
         let row = sqlx::query_as::<_, IncidentRow>(
@@ -229,10 +437,7 @@ impl Database {
     }
 
     /// List events linked to an incident.
-    pub async fn list_events_for_incident(
-        &self,
-        incident_id: Uuid,
-    ) -> Result<Vec<Event>> {
+    pub async fn list_events_for_incident(&self, incident_id: Uuid) -> Result<Vec<Event>> {
         let rows = sqlx::query_as::<_, EventRow>(
             "SELECT e.id, e.source, e.timestamp, e.priority, e.application, e.service, e.pid, e.message, e.fingerprint, e.metadata FROM events e
              JOIN incident_events ie ON ie.event_id = e.id
@@ -280,9 +485,10 @@ impl Database {
             q = q.bind(p.to_string());
         }
         q = q.bind(limit);
-        let rows = q.fetch_all(&self.pool).await.map_err(|e| {
-            devtrace_common::DevTraceError::Database(format!("search events: {e}"))
-        })?;
+        let rows = q
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| devtrace_common::DevTraceError::Database(format!("search events: {e}")))?;
         Ok(rows.into_iter().map(|r| r.into()).collect())
     }
 
@@ -402,6 +608,28 @@ impl Database {
         Ok(row.map(|r| r.0))
     }
 
+    /// Delete one or more settings keys in a single transaction.
+    pub async fn delete_settings(&self, keys: &[&str]) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("begin delete settings: {e}"))
+        })?;
+        let mut deleted = 0u64;
+        for key in keys {
+            let result = sqlx::query("DELETE FROM settings WHERE key = ?1")
+                .bind(*key)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    devtrace_common::DevTraceError::Database(format!("delete setting: {e}"))
+                })?;
+            deleted += result.rows_affected();
+        }
+        tx.commit().await.map_err(|e| {
+            devtrace_common::DevTraceError::Database(format!("commit delete settings: {e}"))
+        })?;
+        Ok(deleted)
+    }
+
     /// Set (insert or replace) a setting value.
     pub async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         sqlx::query(
@@ -482,8 +710,14 @@ impl From<IncidentRow> for Incident {
         Self {
             id: Uuid::parse_str(&r.id).unwrap_or(Uuid::nil()),
             title: r.title,
-            severity: r.severity.parse().unwrap_or(devtrace_common::Severity::Information),
-            status: r.status.parse().unwrap_or(devtrace_common::IncidentStatus::Open),
+            severity: r
+                .severity
+                .parse()
+                .unwrap_or(devtrace_common::Severity::Information),
+            status: r
+                .status
+                .parse()
+                .unwrap_or(devtrace_common::IncidentStatus::Open),
             fingerprint: r.fingerprint,
             first_seen: parse_ts(&r.first_seen),
             last_seen: parse_ts(&r.last_seen),
@@ -560,6 +794,12 @@ fn diagnosis_row_to_json(r: DiagnosisHistoryRow) -> serde_json::Value {
                 .collect()
         })
         .unwrap_or_default();
+    let one_line_fix = solutions
+        .iter()
+        .map(|s| s.trim().trim_matches('`').trim_end_matches(';').trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" && ");
     serde_json::json!({
         "id": r.id,
         "at": r.created_at,
@@ -577,6 +817,7 @@ fn diagnosis_row_to_json(r: DiagnosisHistoryRow) -> serde_json::Value {
             "evidence": evidence,
             "solutions": solutions,
             "verification_steps": verification_steps,
+            "one_line_fix": one_line_fix,
         },
     })
 }
@@ -593,13 +834,15 @@ impl From<MonitoredSourceRow> for devtrace_common::MonitoredSource {
     fn from(r: MonitoredSourceRow) -> Self {
         Self {
             id: Uuid::parse_str(&r.id).unwrap_or(Uuid::nil()),
-            source_type: r.source_type.parse().unwrap_or(devtrace_common::SourceType::Journal),
+            source_type: r
+                .source_type
+                .parse()
+                .unwrap_or(devtrace_common::SourceType::Journal),
             source_path: r.source_path,
             enabled: r.enabled != 0,
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

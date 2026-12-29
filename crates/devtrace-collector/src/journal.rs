@@ -61,6 +61,15 @@ pub struct JournalCollector {
     cursor_store: CursorStore,
 }
 
+/// Whether a journal entry is a kernel log line.
+fn is_kernel_entry(transport: Option<&str>, identifier: Option<&str>) -> bool {
+    let transport = transport.unwrap_or("").trim();
+    let identifier = identifier.unwrap_or("").trim();
+    transport.eq_ignore_ascii_case("kernel")
+        || identifier.eq_ignore_ascii_case("kernel")
+        || identifier.eq_ignore_ascii_case("kernel:")
+}
+
 impl JournalCollector {
     /// Open the system journal. `cursor_dir` is the resolved state directory
     /// used to persist journal cursors across restarts.
@@ -164,16 +173,22 @@ impl JournalCollector {
         };
 
         let transport = self.read_field("_TRANSPORT");
+        let identifier = self
+            .read_field("SYSLOG_IDENTIFIER")
+            .or_else(|| self.read_field("_COMM"));
+        let kernel_entry = is_kernel_entry(transport.as_deref(), identifier.as_deref());
         let source = match self.kind {
+            // The kernel collector must only emit real kernel journal entries;
+            // otherwise it would relabel every system log line as kernel.
+            JournalKind::Kernel if !kernel_entry => return None,
+            // The system collector leaves kernel entries to the dedicated
+            // kernel collector so each entry is collected exactly once with
+            // the right Source tag.
+            JournalKind::System if kernel_entry => return None,
             JournalKind::Kernel => Source::KernelJournal,
+            JournalKind::System => Source::SystemJournal,
+            JournalKind::User if kernel_entry => Source::KernelJournal,
             JournalKind::User => Source::UserJournal,
-            JournalKind::System => {
-                if transport.as_deref() == Some("kernel") {
-                    Source::KernelJournal
-                } else {
-                    Source::SystemJournal
-                }
-            }
         };
 
         let pid = self
@@ -199,9 +214,7 @@ impl JournalCollector {
             // Prefer SYSLOG_IDENTIFIER (what the log producer calls itself,
             // e.g. "zsh" from `systemd-cat -t zsh`) over _COMM, which can be
             // an implementation detail (systemd-cat forks `cat` internally).
-            application: self
-                .read_field("SYSLOG_IDENTIFIER")
-                .or_else(|| self.read_field("_COMM")),
+            application: identifier,
             service: self.read_field("_SYSTEMD_UNIT"),
             pid,
             original_message: message,
@@ -348,6 +361,14 @@ mod tests {
         assert_eq!(Priority::from_raw(4), Priority::Warning);
         assert_eq!(Priority::from_raw(6), Priority::Info);
         assert_eq!(Priority::from_raw(99), Priority::Info);
+    }
+
+    #[test]
+    fn identifies_kernel_journal_entries_by_transport_or_identifier() {
+        assert!(is_kernel_entry(Some("kernel"), Some("systemd")));
+        assert!(is_kernel_entry(Some("journal"), Some("kernel")));
+        assert!(!is_kernel_entry(Some("journal"), Some("sshd")));
+        assert!(!is_kernel_entry(Some("stdout"), Some("zsh")));
     }
 
     #[test]

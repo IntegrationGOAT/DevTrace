@@ -318,6 +318,7 @@ mod tests {
             possible_solutions: vec!["check logs".into()],
             required_diagnostic_info: vec![],
             suggested_verification_steps: vec!["verify logs".into()],
+            one_line_fix: "journalctl -n 10".into(),
         };
 
         let context = InvestigationContext {
