@@ -86,7 +86,7 @@ The AppImage:
 
 ```bash
 cd /home/cyberphantom/Projects/devtrace
-export GROQ_API_KEY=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
+export GROQ_API_KEY=YOUR_GROQ_API_KEY
 cargo build --release -p devtrace-daemon
 cargo build --release -p devtrace-desktop
 ./target/release/devtrace-daemon &          # Background daemon
@@ -136,7 +136,7 @@ with AI.
 
 Set once in `~/.config/devtrace/env`:
 ```
-GROQ_API_KEY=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
+GROQ_API_KEY=YOUR_GROQ_API_KEY
 GROQ_MODEL=openai/gpt-oss-120b  # optional override
 ```
 

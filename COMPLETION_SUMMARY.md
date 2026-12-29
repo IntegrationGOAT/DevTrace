@@ -135,7 +135,7 @@ All runtime paths resolved from XDG environment variables:
 
 ```bash
 # 1. Set Groq API key
-export GROQ_API_KEY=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
+export GROQ_API_KEY=YOUR_GROQ_API_KEY
 
 # 2. Build and run daemon
 cd /home/cyberphantom/Projects/devtrace
