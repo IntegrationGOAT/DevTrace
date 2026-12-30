@@ -3,7 +3,6 @@
 **Native Linux diagnostics with AI-powered investigations.**
 
 ![Version](https://img.shields.io/badge/version-v1.0.0-bb86fc)
-
 ![Rust](https://img.shields.io/badge/built%20with-Rust-dea584)
 ![GTK3](https://img.shields.io/badge/UI-GTK3-7e57c2)
 ![SQLite](https://img.shields.io/badge/storage-SQLite-003B57)
@@ -23,33 +22,70 @@ without your explicit action — and never without local redaction of secrets.
 
 ---
 
+## What's new in v1.0.0
+
+- **Official v1.0.0 release** across all workspace crates, the GTK3 desktop UI,
+  the `AppRun` launcher handshake (verifying `version == "1.0.0"` and daemon AI
+  capabilities), and desktop metadata (`Version=1.0`, `X-AppVersion=1.0.0`).
+- **Redesigned dark GTK3 interface**: purple-indigo gradient chrome across the
+  headerbar, sidebar, and main canvas; borderless rounded cards, panels, and
+  inputs; pill badges; soft drop shadows; hoverable log rows; and a collapsible
+  sidebar (`☰ Hide sidebar`).
+- **Streamlined AI Investigation prompt**: replaced the multi-line text box
+  with a single-line `Gtk.Entry` matching the search fields — press **Enter** to
+  send your prompt immediately.
+- **Smarter AI context & log briefing**: oversized logs (>1,200 chars or >25
+  lines) are condensed by default into 5–7 line diagnostic excerpts. A
+  per-incident **Send full logs** toggle lets you opt into sending complete,
+  uncondensed logs.
+- **Dedicated OS Information tab** with color-coded System, Desktop, Hardware,
+  and Network panels powered locally by `fastfetch` (with system fallbacks) and
+  a quick summary card on Overview.
+- **Header & footer versioning**: live `Linux Diagnostics · v1.0.0` headerbar
+  subtitle and `DevTrace v1.0.0 · Native GTK3` sidebar footer.
+
+---
+
 ## Screenshots
 
-> Screenshots show a sample session with demo data.
+> Screenshots show the official **DevTrace v1.0.0** GTK3 interface with sample
+> demo data across all 8 tabs.
 
-### Overview — live daemon status, monitoring & autostart toggles, clickable stat cards
+### Overview — live daemon status, monitoring & autostart toggles, clickable stat cards, system summary
 
 ![Overview](docs/images/overview.png)
 
-### Incidents — click any incident to expand the complete error
+### OS Information — System, Desktop, Hardware, and Network details at a glance
+
+![OS Information](docs/images/os-information.png)
+
+### Incidents — color-coded groups; click any incident to expand events and AI diagnosis
 
 ![Incidents](docs/images/incidents.png)
 
-### Kernel Errors — isolated kernel pane, expandable error cards
+### Kernel Errors — isolated kernel pane with expandable error cards and metadata
 
 ![Kernel Errors](docs/images/kernel-errors.png)
 
-### AI Investigation — pick a problem, write your prompt, get a structured diagnosis
+### Log Explorer — searchable non-kernel events stored in SQLite
+
+![Log Explorer](docs/images/log-explorer.png)
+
+### AI Investigation — incident timeline, condensed/full logs toggle, and prompt input
 
 ![AI Investigation](docs/images/ai-investigation.png)
 
-### API — any provider, hardcoded base URLs, live verification before saving
+### AI Investigation (Result) — Enter-to-send prompt, confidence bar, evidence, and one-line fix
+
+![AI Investigation Result](docs/images/ai-diagnosis-result.png)
+
+### API — any provider, hardcoded base URLs, model discovery, live verification
 
 ![API](docs/images/api.png)
 
-| Log Explorer | Resolution History |
-|:---:|:---:|
-| ![Log Explorer](docs/images/log-explorer.png) | ![Resolution History](docs/images/resolution-history.png) |
+### Resolution History — searchable past diagnoses with copyable fixes
+
+![Resolution History](docs/images/resolution-history.png)
 
 ---
 
@@ -72,38 +108,49 @@ without your explicit action — and never without local redaction of secrets.
 - **Central "Clear all logs"** — wipes every stored event, kernel entry,
   incident, diagnosis, and history entry while preserving your API settings.
 
+### OS Information
+- Dedicated tab displaying **System**, **Desktop**, **Hardware**, and **Network**
+  cards collected locally on your machine.
+- Overview includes a compact System card with an **OS Information →** jump
+  button.
+
 ### Incidents
 - Events are normalized, noise-filtered (successful exits, prompts, debug
   chatter, benign lines), fingerprinted, deduplicated, and **grouped into
   incidents** with rule-based severity classification.
 - Color-coded cards: click any incident to **expand the complete error** with
-  its full event timeline.
+  its full event timeline and latest **AI Diagnosis** preview.
 - Search + severity filters, clickable Overview stat cards (Critical / Errors /
-  Warnings open the matching filter), and a Recent Incidents panel.
+  Warnings / Kernel open the matching view), and a Recent Incidents panel.
 - Kernel events are **excluded** from Incidents, Recent Incidents, Log
   Explorer, and AI incident search.
 
 ### Kernel Errors pane
 - Dedicated pane for kernel journal errors and messages only.
 - Kernel cards **expand on click** to show the complete kernel message plus
-  metadata (source, priority, timestamp, fingerprint, normalized form).
+  metadata (source, normalized message, priority, timestamp, application /
+  service, fingerprint).
 - **"Investigate with AI →"** redirects to the AI Investigation tab with the
   kernel event selected — exactly like incidents — instead of running
   immediately.
 
 ### AI Investigation
 - **Prompt-driven**: selecting an incident or kernel event never starts an
-  investigation. You write what you want the AI to focus on, then press
-  **Investigate with AI**.
+  investigation. Write what you want the AI to focus on in the single-line
+  prompt input and press **Enter** (or click **Investigate with AI**).
 - Compact search-only problem finder: results appear while you type; no
   dropdown and no permanently visible list.
+- **Condensed vs. full logs**: oversized logs (>1,200 characters or >25 lines)
+  are briefed into 5–7 line relevant excerpts by default. Use the per-incident
+  **Send full logs** toggle when you want the complete raw log sent to the
+  provider.
 - Structured results: **probable root cause, summary, confidence bar,
   supporting evidence, suggested solutions, verification steps**.
 - The **One-line Fix** is always a paste-ready shell command (prose is
   filtered out; only recognized executables make the cut) with a Copy button.
 - Works for both normal incidents and individual kernel events.
 - Everything is **redacted locally** before it leaves your machine (see
-  [Privacy](#privacy--security)).
+  [Privacy & security](#privacy--security)).
 
 ### API tab
 - **No defaults, no credentials in CLI or startup**: configure everything in
@@ -125,7 +172,7 @@ without your explicit action — and never without local redaction of secrets.
 - Every investigation is persisted with its diagnosis and fix.
 - Searchable history cards with severity colors, confidence badges, and
   paste-ready fixes with Copy buttons.
-- "Open in Investigation →" jumps back to the AI Investigation tab with that
+- **"Open in Investigation →"** jumps back to the AI Investigation tab with that
   incident selected.
 
 ### Privacy & security
@@ -157,15 +204,15 @@ without your explicit action — and never without local redaction of secrets.
 │  ┌──────────────────────────────┐   ┌──────────────────────────┐  │
 │  │            ai                │   │           ipc            │  │
 │  │ Inference API / Anthropic /  │   │ Unix socket, framed JSON │  │
-│  │ Gemini · redaction · models │   │ protocol v1              │  │
+│  │ Gemini · briefing · redaction│   │ protocol v1              │  │
 │  └──────────────────────────────┘   └──────────────────────────┘  │
 └───────────────────────────────┬──────────────────────────────────┘
                                 │ $XDG_RUNTIME_DIR/devtrace.sock
                                 │
 ┌───────────────────────────────▼──────────────────────────────────┐
 │              devtrace-desktop (native GTK3 app)                  │
-│  Overview · Incidents · Kernel · Log Explorer · AI Investigation  │
-│  API · Resolution History        (dark theme, single window)      │
+│  Overview · OS Information · Incidents · Kernel · Log Explorer   │
+│  AI Investigation · API · Resolution History    (v1.0.0 UI)      │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -175,7 +222,7 @@ without your explicit action — and never without local redaction of secrets.
 | `devtrace-collector` | Journal + pacman collectors with persistent cursors |
 | `devtrace-engine` | Normalization, rule-based severity, fingerprints, dedup, incident grouping, noise filtering, correlation |
 | `devtrace-storage` | SQLite persistence: events, incidents, diagnoses, fix history, settings, retention |
-| `devtrace-ai` | Provider clients (Inference API, Anthropic `/messages`, Gemini `generateContent`), model discovery & filtering, live verification, redaction, prompt plumbing |
+| `devtrace-ai` | Provider clients (Inference API, Anthropic `/messages`, Gemini `generateContent`), log briefing, model discovery & filtering, live verification, redaction, prompt plumbing |
 | `devtrace-ipc` | Unix socket server + framed JSON protocol (4-byte LE length prefix) |
 | `devtrace-daemon` | Service orchestration, monitoring/autostart toggles, IPC handler, systemd user service |
 | `devtrace-desktop` | GTK3 UI (Python/PyGObject) with a tiny Rust launcher binary |
@@ -189,6 +236,7 @@ without your explicit action — and never without local redaction of secrets.
 - Linux with systemd (journal access; kernel events need readable journal)
 - Rust (stable) toolchain
 - Python 3 with `PyGObject` GTK3 (`python-gobject`, `gtk3`)
+- Optional: `fastfetch` for rich OS Information details
 
 ### Run from source
 
@@ -227,6 +275,9 @@ Run with:
 ```bash
 ./packaging/appimage/DevTrace-x86_64.AppImage
 ```
+
+`AppRun` automatically checks that any already-running daemon matches
+`v1.0.0` and exposes the AI briefing capabilities before launching the UI.
 
 ---
 
@@ -323,7 +374,7 @@ socket at `$XDG_RUNTIME_DIR/devtrace.sock`. Frames are
 
 | Method | Params | Purpose |
 |---|---|---|
-| `daemon.status` | — | online, monitoring, autostart, version, uptime, incident counts |
+| `daemon.status` | — | online, monitoring, autostart, version (`1.0.0`), uptime, incident counts, AI `capabilities` |
 | `monitoring.set` | `enabled: bool` | pause/resume collection (never stops the daemon) |
 | `autostart.set` | `enabled: bool` | toggle login autostart (desktop entry + systemd symlink) |
 | `logs.clear` | — | wipe events, incidents, diagnoses, and history (keeps API settings) |
@@ -331,7 +382,7 @@ socket at `$XDG_RUNTIME_DIR/devtrace.sock`. Frames are
 | `incidents.get` | `id` | incident with full events and diagnoses |
 | `kernel.list` | `query?`, `limit?` | kernel journal events only |
 | `events.search` | `query?`, `limit?` | non-kernel event search |
-| `diagnosis.start` | `incident_id` or `event_id`, `prompt?` | run an AI investigation (prompt included in the request) |
+| `diagnosis.start` | `incident_id` or `event_id`, `prompt?`, `full_logs?` | run an AI investigation (condensed briefing by default; `full_logs: true` sends raw logs) |
 | `history.list` | `limit?` | persisted investigation history |
 | `provider.get` | — | saved provider state (never the API key itself) |
 | `provider.update` | `provider`, `api_key`, `base_url`, `model` | verify live, then save |
