@@ -4,6 +4,7 @@ build/
 .env
 .env.*
 !.env.example
+.AppImage
 
 # Rust build artifacts
 /target/

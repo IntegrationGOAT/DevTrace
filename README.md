@@ -231,15 +231,34 @@ without your explicit action — and never without local redaction of secrets.
 
 ## Getting started
 
-### Requirements
+### Quick Start (AppImage — no setup required)
+
+Download `DevTrace-x86_64.AppImage` and **just double-click it** to launch DevTrace — no installation, compilation, or manual setup required.
+
+If your file manager doesn't execute it on double-click, mark it as executable once and run it:
+
+```bash
+chmod +x DevTrace-x86_64.AppImage
+./DevTrace-x86_64.AppImage
+```
+
+`AppRun` automatically checks that any already-running daemon matches `v1.0.0` and exposes the AI briefing capabilities before launching the UI.
+
+### Build & run from source
+
+If you prefer to clone the repo and set things up yourself:
+
+#### Requirements
 - Linux with systemd (journal access; kernel events need readable journal)
 - Rust (stable) toolchain
 - Python 3 with `PyGObject` GTK3 (`python-gobject`, `gtk3`)
 - Optional: `fastfetch` for rich OS Information details
 
-### Run from source
+#### Clone and run
 
 ```bash
+git clone https://github.com/IntegrationGOAT/DevTrace.git
+cd DevTrace
 ./start_devtrace.sh
 ```
 
@@ -259,7 +278,7 @@ systemctl --user enable --now devtrace-daemon.service
 The Overview **Autostart: On/Off** button toggles login startup (XDG autostart
 entry + the systemd user service symlink) without touching the running daemon.
 
-### Build the AppImage
+#### Build the AppImage
 
 ```bash
 cargo build --release -p devtrace-daemon
@@ -274,9 +293,6 @@ Run with:
 ```bash
 ./packaging/appimage/DevTrace-x86_64.AppImage
 ```
-
-`AppRun` automatically checks that any already-running daemon matches
-`v1.0.0` and exposes the AI briefing capabilities before launching the UI.
 
 ---
 
