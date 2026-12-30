@@ -190,11 +190,10 @@ without your explicit action — and never without local redaction of secrets.
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                        devtrace-daemon (Rust)                    │
-│                                                                  │
+┌───────────────────────────────────────────────────────────────────┐
+│                                                                   │
 │  ┌────────────┐   ┌─────────────┐   ┌──────────────────────────┐  │
-│  │ collectors │──▶│   engine    │──▶│        storage           │  │
+│  │ collectors │──▶│   engine    │──▶│        storage         │  │
 │  │ journal    │   │ normalize   │   │ SQLite (WAL) + cursors   │  │
 │  │ pacman     │   │ classify    │   │ events · incidents       │  │
 │  │ (threads)  │   │ dedup       │   │ diagnoses · history      │  │
@@ -206,7 +205,7 @@ without your explicit action — and never without local redaction of secrets.
 │  │ Inference API / Anthropic /  │   │ Unix socket, framed JSON │  │
 │  │ Gemini · briefing · redaction│   │ protocol v1              │  │
 │  └──────────────────────────────┘   └──────────────────────────┘  │
-└───────────────────────────────┬──────────────────────────────────┘
+└───────────────────────────────┬───────────────────────────────────┘
                                 │ $XDG_RUNTIME_DIR/devtrace.sock
                                 │
 ┌───────────────────────────────▼──────────────────────────────────┐
