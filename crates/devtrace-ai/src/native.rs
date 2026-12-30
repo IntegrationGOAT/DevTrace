@@ -1,4 +1,4 @@
-//! Native (non-OpenAI-compatible) AI provider clients: Anthropic and Gemini.
+//! Native AI provider clients: Anthropic and Gemini.
 //!
 //! Both use the user-supplied base URL and API key, discover models from the
 //! provider when no model is selected, and support a tiny live verification

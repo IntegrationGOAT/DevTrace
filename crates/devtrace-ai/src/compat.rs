@@ -1,6 +1,6 @@
-//! Generic OpenAI-compatible AI provider.
+//! Generic provider client for the standard Inference API.
 //!
-//! Most hosted and local LLM APIs expose an OpenAI-style `/chat/completions`
+//! Most hosted and local LLM APIs expose a standard `/chat/completions`
 //! and `/models` interface. Built-in providers use their hardcoded official
 //! base URL, while custom providers use the user-supplied base URL configured
 //! from the UI. An empty model is resolved dynamically from the provider's
@@ -16,7 +16,7 @@ use super::provider::{AiProvider, InvestigationRequest, InvestigationResponse};
 use crate::Result;
 
 /// Built-in provider identifiers shown in the UI. Any other non-empty provider
-/// name is also accepted and treated as OpenAI-compatible.
+/// name is also accepted and served through the standard Inference API.
 pub const SUPPORTED_PROVIDERS: &[&str] = &[
     "groq",
     "openai",
@@ -74,7 +74,7 @@ pub fn is_usable_model(_provider: &str, id: &str) -> bool {
 /// Wire protocol used by a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
-    OpenAiCompatible,
+    Inference,
     Anthropic,
     Gemini,
 }
@@ -83,7 +83,7 @@ pub fn protocol_for(provider: &str) -> Protocol {
     match provider.trim().to_ascii_lowercase().as_str() {
         "anthropic" => Protocol::Anthropic,
         "gemini" => Protocol::Gemini,
-        _ => Protocol::OpenAiCompatible,
+        _ => Protocol::Inference,
     }
 }
 
@@ -112,7 +112,7 @@ pub fn default_base_url(provider: &str) -> Option<&'static str> {
 }
 
 /// Any non-empty provider name is supported. The three native protocols are
-/// selected by [`protocol_for`]; everything else uses OpenAI-compatible HTTP.
+/// selected by [`protocol_for`]; everything else speaks the standard Inference API.
 pub fn is_supported_provider(provider: &str) -> bool {
     !provider.trim().is_empty()
         && provider
@@ -168,7 +168,7 @@ impl ApiConfig {
         Ok(base.trim_end_matches('/').to_string())
     }
 
-    /// Resolve the full chat-completions endpoint URL (OpenAI-compatible).
+    /// Resolve the full chat-completions endpoint URL (Inference API).
     pub fn endpoint(&self) -> Result<String> {
         let base = self.resolve_base_url()?;
         if base.ends_with("/chat/completions") {
@@ -178,7 +178,7 @@ impl ApiConfig {
         }
     }
 
-    /// Resolve the models endpoint URL (OpenAI-compatible).
+    /// Resolve the models endpoint URL (Inference API).
     pub(crate) fn models_endpoint(&self) -> Result<String> {
         let base = self.resolve_base_url()?;
         if let Some(prefix) = base.strip_suffix("/chat/completions") {
@@ -228,13 +228,13 @@ pub(crate) fn build_http_client(timeout_secs: u64) -> Result<Client> {
         .map_err(|e| crate::DevTraceError::Ai(format!("build http client: {e}")))
 }
 
-/// OpenAI-compatible provider implementation.
-pub struct OpenAiCompatibleProvider {
+/// Standard Inference API provider implementation.
+pub struct InferenceProvider {
     client: Client,
     config: ApiConfig,
 }
 
-impl OpenAiCompatibleProvider {
+impl InferenceProvider {
     pub fn new(config: ApiConfig) -> Result<Self> {
         config.validate()?;
         let client = build_http_client(config.timeout_secs)?;
@@ -324,7 +324,7 @@ fn json_value_text(value: &serde_json::Value) -> String {
     }
 }
 
-/// Extract assistant text from an OpenAI-compatible chat completion response.
+/// Extract assistant text from an Inference API chat completion response.
 /// Handles string content, array-of-parts content, and reasoning-only replies
 /// (some reasoning models expose their visible text in `reasoning`).
 fn extract_chat_text(body: &str) -> Result<String> {
@@ -399,7 +399,7 @@ fn parse_response(body: &str) -> Result<InvestigationResponse> {
     Ok(investigation)
 }
 
-/// Fetch usable model ids from an OpenAI-compatible `/models` endpoint.
+/// Fetch usable model ids from the Inference API `/models` endpoint.
 pub(crate) async fn fetch_models(config: &ApiConfig) -> Result<Vec<String>> {
     config.validate_endpoint()?;
     let client = build_http_client(config.timeout_secs)?;
@@ -522,7 +522,7 @@ pub(crate) async fn verify_model(config: &ApiConfig, model: &str) -> Result<()> 
 }
 
 #[async_trait]
-impl AiProvider for OpenAiCompatibleProvider {
+impl AiProvider for InferenceProvider {
     fn name(&self) -> &str {
         &self.config.provider
     }
@@ -581,7 +581,7 @@ impl AiProvider for OpenAiCompatibleProvider {
             .map_err(|e| crate::DevTraceError::Ai(format!("read response: {e}")))?;
 
         if !status.is_success() {
-            // Some OpenAI-compatible servers reject `response_format`; retry
+            // Some Inference API servers reject `response_format`; retry
             // once without it before surfacing the error.
             if status.as_u16() == 400 && body.to_ascii_lowercase().contains("response_format") {
                 let mut retry_payload = ChatRequest::new(

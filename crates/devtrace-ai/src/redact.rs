@@ -39,9 +39,9 @@ pub fn redact<T: Serialize + ?Sized>(value: &T) -> String {
     redact_json_string(&json)
 }
 
-/// Redact sensitive values within a raw JSON string.
-pub fn redact_json_string(json: &str) -> String {
-    let mut out = json.to_string();
+/// Redact sensitive values from plain text without JSON-quoting the result.
+pub fn redact_text(text: &str) -> String {
+    let mut out = text.to_string();
 
     // Bearer tokens / API keys anywhere in the payload.
     out = bearer_re()
@@ -60,6 +60,11 @@ pub fn redact_json_string(json: &str) -> String {
     out = email_re().replace_all(&out, "[REDACTED]").to_string();
 
     out
+}
+
+/// Redact sensitive values within a raw JSON string.
+pub fn redact_json_string(json: &str) -> String {
+    redact_text(json)
 }
 
 /// Redact an investigation context for safe display/logging.
@@ -96,5 +101,13 @@ mod tests {
     fn preserves_non_sensitive() {
         let out = redact_json_string(r#"{"message": "service failed"}"#);
         assert!(out.contains("service failed"));
+    }
+
+    #[test]
+    fn redacts_plain_text_prompt_without_quoting() {
+        let out = redact_text("Investigate admin@example.com failure");
+        assert!(!out.contains("admin@example.com"));
+        assert!(out.contains("Investigate"));
+        assert!(!out.starts_with('"'));
     }
 }

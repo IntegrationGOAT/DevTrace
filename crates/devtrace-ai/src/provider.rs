@@ -11,6 +11,9 @@ pub struct InvestigationRequest {
     pub package_context: Option<String>,
     pub system_metadata: String,
     pub context_limit: usize,
+    /// Optional user-supplied instructions/focus for the investigation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_prompt: Option<String>,
 }
 
 /// Structured investigation response from the AI provider.

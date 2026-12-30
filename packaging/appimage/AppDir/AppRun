@@ -24,6 +24,9 @@ export DEVTRACE_STATE_DIR="$STATE_DIR"
 DAEMON_LOG="$STATE_DIR/daemon.log"
 
 # Verify whether an existing IPC socket belongs to a live, up-to-date daemon.
+# The capability check is important: a daemon process left over from an older
+# launch must be replaced so packaged fixes (log briefing/token budgeting,
+# full-log toggle, etc.) actually take effect.
 daemon_is_ready() {
     python3 - "$XDG_RUNTIME_DIR/devtrace.sock" <<'PY' >/dev/null 2>&1
 import json, socket, struct, sys, uuid
@@ -34,8 +37,8 @@ s.connect(sock_path)
 payload = json.dumps({
     "version": 1,
     "request_id": str(uuid.uuid4()),
-    "method": "kernel.list",
-    "params": {"limit": 1},
+    "method": "daemon.status",
+    "params": {},
 }).encode("utf-8")
 s.sendall(struct.pack("<I", len(payload)) + payload)
 ln_buf = b""
@@ -53,7 +56,16 @@ while len(body) < ln:
     body += chunk
 s.close()
 resp = json.loads(body.decode("utf-8"))
-sys.exit(0 if resp.get("success") else 1)
+result = resp.get("result") or {}
+caps = result.get("capabilities") or {}
+ok = (
+    resp.get("success") is True
+    and caps.get("ai_log_briefing") is True
+    and caps.get("ai_full_logs_toggle") is True
+    and int(caps.get("ai_condensed_log_token_limit") or 0) >= 7000
+    and int(caps.get("ai_prompt_token_limit") or 0) >= 1000
+)
+sys.exit(0 if ok else 1)
 PY
 }
 

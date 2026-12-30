@@ -7,11 +7,16 @@ navigation, clickable overview cards, expandable incident details, a dedicated
 Kernel Errors pane, searchable logs, and verified multi-provider AI setup.
 """
 
+import glob
 import json
+import math
 import os
+import platform
 import re
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import uuid as uuid_mod
@@ -40,6 +45,26 @@ COLORS = {
     "amber": "#eab308",
     "purple": "#7e57c2",
     "slate": "#64748b",
+    "blue": "#38bdf8",
+}
+
+TERMINAL_PROCESSES = {
+    "foot", "footclient", "kitty", "alacritty", "wezterm", "wezterm-gui",
+    "konsole", "gnome-terminal-server", "gnome-terminal", "kgx",
+    "gnome-console", "xterm", "uxterm", "tilix", "terminator", "ghostty",
+    "hyper", "xfce4-terminal", "mate-terminal", "lxterminal", "qterminal",
+    "sakura", "st", "urxvt", "rxvt", "termite", "contour", "rio", "warp",
+    "waveterm", "tabby",
+}
+
+TERMINAL_DISPLAY_NAMES = {
+    "gnome-terminal-server": "gnome-terminal",
+    "wezterm-gui": "wezterm",
+}
+
+TERMINAL_IGNORED = {
+    "python", "python3", "devtrace-desktop", "devtrace-desktop.py",
+    "devtrace", "sh", "bash", "zsh", "fish", "dash", "node", "opencode-pty",
 }
 
 SEV_COLORS = {
@@ -70,7 +95,7 @@ PROVIDER_LABELS = {
     "cerebras": "Cerebras",
     "ollama": "Ollama (local)",
     "lmstudio": "LM Studio (local)",
-    "custom": "Custom / Other (OpenAI-compatible)",
+    "custom": "Custom / Other (Inference API)",
 }
 
 # Hardcoded official API base URLs for built-in providers. Custom/unknown
@@ -171,6 +196,1286 @@ def build_one_line_fix(diagnosis):
         if cmd and _looks_like_command(cmd) and cmd not in parts:
             parts.append(cmd)
     return " && ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# System information (native collector, fastfetch-compatible formatting)
+# ---------------------------------------------------------------------------
+
+
+def _read_text(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return default
+
+
+def _run_capture(argv, timeout=2.0):
+    try:
+        proc = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _parse_os_release():
+    values = {}
+    for line in _read_text("/etc/os-release").splitlines():
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def _is_arch_based(os_rel):
+    tokens = []
+    for key in ("ID", "ID_LIKE"):
+        value = str(os_rel.get(key) or "").lower()
+        tokens.extend(value.split())
+    return "arch" in tokens
+
+
+def _first_server_in_mirrorlist(path):
+    for line in _read_text(path).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.match(r"Server\s*=\s*(\S+)", stripped)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _current_arch_mirror(os_rel=None):
+    os_rel = os_rel if os_rel is not None else _parse_os_release()
+    if not _is_arch_based(os_rel):
+        return "NIL"
+    mirror = _first_server_in_mirrorlist("/etc/pacman.d/mirrorlist")
+    if mirror:
+        return mirror
+    # Follow active Include directives in pacman.conf in order.
+    for line in _read_text("/etc/pacman.conf").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.match(r"Include\s*=\s*(\S+)", stripped)
+        if match:
+            path = match.group(1)
+            if not os.path.isabs(path):
+                path = os.path.join("/etc", path)
+            mirror = _first_server_in_mirrorlist(path)
+            if mirror:
+                return mirror
+            continue
+        match = re.match(r"Server\s*=\s*(\S+)", stripped)
+        if match:
+            return match.group(1)
+    for path in (
+        "/etc/pacman.d/cachyos-mirrorlist",
+        "/etc/pacman.d/cachyos-v3-mirrorlist",
+    ):
+        mirror = _first_server_in_mirrorlist(path)
+        if mirror:
+            return mirror
+    return "NIL"
+
+
+def _num(value, default=0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _device_type_label():
+    raw = _read_text("/sys/class/dmi/id/chassis_type").strip()
+    try:
+        chassis = int(raw)
+    except ValueError:
+        chassis = None
+    if chassis in {8, 9, 10, 14}:
+        return "Laptop"
+    if chassis in {30, 31, 32}:
+        return "Tablet"
+    if chassis in {3, 4, 5, 6, 7, 13, 15, 16, 35, 36}:
+        return "Desktop"
+    if chassis in {17, 23}:
+        return "Server"
+    return "Device"
+
+
+def _device_name_text():
+    name = _read_text("/sys/class/dmi/id/product_name").strip() or platform.node()
+    version = (
+        _read_text("/sys/class/dmi/id/product_version").strip()
+        or _read_text("/sys/class/dmi/id/product_family").strip()
+    )
+    if name and version and version != name:
+        return f"{name} ({version})"
+    return name or "—"
+
+
+def collect_overview_system_info():
+    """Lightweight system summary for the Overview tab."""
+    os_rel = _parse_os_release()
+    os_name = (
+        os_rel.get("PRETTY_NAME")
+        or os_rel.get("NAME")
+        or platform.system()
+        or "Linux"
+    )
+    arch = platform.machine()
+    return {
+        "os": f"{os_name} {arch}".strip(),
+        "device_label": _device_type_label(),
+        "device": _device_name_text(),
+        "kernel": f"{platform.system() or 'Linux'} {platform.release()}".strip(),
+    }
+
+
+def _detect_parent_terminal():
+    pid = os.getpid()
+    for _ in range(16):
+        status = _read_text(f"/proc/{pid}/status")
+        match = re.search(r"^PPid:\s+(\d+)", status, re.M)
+        if not match:
+            break
+        ppid = int(match.group(1))
+        if ppid <= 1:
+            break
+        comm = _read_text(f"/proc/{ppid}/comm").strip()
+        if comm in TERMINAL_PROCESSES:
+            return comm
+        pid = ppid
+    return ""
+
+
+def _terminal_version(name):
+    out = _run_capture([name, "--version"], timeout=1.5)
+    first = out.splitlines()[0] if out else ""
+    match = re.search(r"(\d+(?:\.\d+)+)", first)
+    return match.group(1) if match else ""
+
+
+def _native_terminal_text():
+    name = _detect_parent_terminal()
+    if not name:
+        prog = os.environ.get("TERM_PROGRAM", "").strip()
+        return prog
+    display = TERMINAL_DISPLAY_NAMES.get(name, name)
+    version = _terminal_version(name)
+    return f"{display} {version}".strip()
+
+
+def _native_shell_text():
+    shell_path = os.environ.get("SHELL", "").strip()
+    name = os.path.basename(shell_path) or "sh"
+    out = _run_capture([shell_path or name, "--version"], timeout=1.5)
+    first = out.splitlines()[0] if out else ""
+    match = re.search(r"(\d+(?:\.\d+)+)", first)
+    version = match.group(1) if match else ""
+    return f"{name} {version}".strip()
+
+
+def _format_uptime_ms(uptime_ms):
+    if uptime_ms is None:
+        return "—"
+    total_minutes = max(0, int(_num(uptime_ms) // 60000))
+    days, rem = divmod(total_minutes, 1440)
+    hours, mins = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} day" + ("" if days == 1 else "s"))
+    if hours:
+        parts.append(f"{hours} hour" + ("" if hours == 1 else "s"))
+    if mins or not parts:
+        parts.append(f"{mins} min" + ("" if mins == 1 else "s"))
+    return ", ".join(parts)
+
+
+def _fmt_bytes(value, digits=2):
+    n = _num(value)
+    units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+    idx = 0
+    while abs(n) >= 1024 and idx < len(units) - 1:
+        n /= 1024.0
+        idx += 1
+    if idx == 0:
+        return f"{int(round(n))} {units[idx]}"
+    return f"{n:.{digits}f} {units[idx]}"
+
+
+def _fmt_disk_pair(used, total):
+    total = _num(total)
+    used = _num(used)
+    if total <= 0:
+        return "—"
+    units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+    idx = 0
+    scale = 1.0
+    while total / scale >= 1024 and idx < len(units) - 1:
+        scale *= 1024.0
+        idx += 1
+    pct = int(round((used / total) * 100)) if total else 0
+    return (
+        f"{used / scale:.2f} {units[idx]} / "
+        f"{total / scale:.2f} {units[idx]} ({pct}%)"
+    )
+
+
+def _format_packages(result):
+    if isinstance(result, dict):
+        parts = []
+        for key, value in result.items():
+            if key == "all":
+                continue
+            try:
+                count = int(value)
+            except (TypeError, ValueError):
+                continue
+            if count > 0:
+                parts.append(f"{count} ({key})")
+        return ", ".join(parts)
+    if isinstance(result, str):
+        return result.strip()
+    return ""
+
+
+def _join_result_values(result, keys):
+    if isinstance(result, str):
+        return result.strip()
+    if not isinstance(result, dict):
+        return ""
+    seen = []
+    for key in keys:
+        value = result.get(key)
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text not in seen:
+                seen.append(text)
+    return ", ".join(seen)
+
+
+def _format_cpu(cpu):
+    if not isinstance(cpu, dict):
+        return ""
+    name = str(cpu.get("cpu") or "").strip()
+    if not name:
+        return ""
+    suffix = ""
+    core_types = cpu.get("coreTypes")
+    if isinstance(core_types, list):
+        ordered = sorted(
+            [
+                item
+                for item in core_types
+                if isinstance(item, dict) and item.get("count")
+            ],
+            key=lambda item: _num(item.get("freq")),
+            reverse=True,
+        )
+        if len(ordered) > 1:
+            counts = [str(int(_num(item.get("count")))) for item in ordered]
+            suffix = f" ({'+'.join(counts)})"
+    text = f"{name}{suffix}"
+    freq_obj = cpu.get("frequency")
+    if isinstance(freq_obj, dict):
+        freq = freq_obj.get("max") or freq_obj.get("base")
+        if freq:
+            hz = _num(freq)
+            if hz >= 1000:
+                text += f" @ {hz / 1000:.2f} GHz"
+            elif hz > 0:
+                text += f" @ {hz:.0f} MHz"
+    return text
+
+
+def _format_gpus(result):
+    if isinstance(result, dict):
+        items = [result]
+    elif isinstance(result, list):
+        items = [item for item in result if isinstance(item, dict)]
+    else:
+        return ""
+    parts = []
+    for gpu in items:
+        vendor = str(gpu.get("vendor") or "").strip()
+        name = str(gpu.get("name") or "").strip()
+        if vendor and name and vendor.lower() not in name.lower():
+            label = f"{vendor} {name}"
+        else:
+            label = name or vendor
+        if not label:
+            continue
+        freq = gpu.get("frequency")
+        if freq:
+            mhz = _num(freq)
+            if mhz >= 1000:
+                label += f" @ {mhz / 1000:.2f} GHz"
+            elif mhz > 0:
+                label += f" @ {mhz:.0f} MHz"
+        gpu_type = str(gpu.get("type") or "").strip()
+        if gpu_type:
+            label += f" [{gpu_type}]"
+        parts.append(label)
+    return " | ".join(parts)
+
+
+def _format_display_piece(width, height, refresh, phys_w, phys_h, dtype):
+    try:
+        w = int(width)
+        h = int(height)
+    except (TypeError, ValueError):
+        return ""
+    if w <= 0 or h <= 0:
+        return ""
+    text = f"{w}x{h}"
+    pw = _num(phys_w)
+    ph = _num(phys_h)
+    if pw > 0 and ph > 0:
+        diag = math.sqrt(pw * pw + ph * ph) / 25.4
+        if diag > 0:
+            text += f' in {int(round(diag))}"'
+    rr = _num(refresh)
+    if rr > 0:
+        text += f", {int(round(rr))} Hz"
+    if dtype:
+        type_text = str(dtype)
+        type_text = {
+            "Builtin": "Built-in",
+            "BuiltIn": "Built-in",
+            "Internal": "Built-in",
+        }.get(type_text, type_text)
+        text += f" [{type_text}]"
+    return text
+
+
+def _parse_fastfetch_json():
+    fastfetch = shutil.which("fastfetch")
+    if not fastfetch:
+        return None
+    # Ignore the user's fastfetch config: only machine facts are needed, and
+    # custom/partial JSONC configs must never break the OS Information tab.
+    out = _run_capture([fastfetch, "--config", "none", "--json"], timeout=5.0)
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    by_type = {}
+    for item in data:
+        if isinstance(item, dict) and "result" in item and item.get("type"):
+            by_type[item["type"]] = item["result"]
+    return by_type
+
+
+def _native_uptime_ms():
+    raw = _read_text("/proc/uptime").strip().split()
+    if not raw:
+        return None
+    try:
+        return float(raw[0]) * 1000
+    except ValueError:
+        return None
+
+
+def _native_packages_text():
+    parts = []
+    pacman_dir = "/var/lib/pacman/local"
+    if os.path.isdir(pacman_dir):
+        try:
+            count = sum(
+                1
+                for entry in os.listdir(pacman_dir)
+                if entry != "ALPM_DB_VERSION" and not entry.startswith(".")
+            )
+        except OSError:
+            count = 0
+        if count:
+            parts.append(f"{count} (pacman)")
+    if shutil.which("dpkg-query"):
+        out = _run_capture(["dpkg-query", "-W", "-f=${Status}\n"], timeout=3.0)
+        count = sum(1 for line in out.splitlines() if "install ok installed" in line)
+        if count:
+            parts.append(f"{count} (dpkg)")
+    if shutil.which("rpm"):
+        out = _run_capture(["rpm", "-qa"], timeout=3.0)
+        count = sum(1 for line in out.splitlines() if line.strip())
+        if count:
+            parts.append(f"{count} (rpm)")
+    return ", ".join(parts)
+
+
+def _gsettings_get(schema, key):
+    if not shutil.which("gsettings"):
+        return ""
+    out = _run_capture(["gsettings", "get", schema, key], timeout=1.5)
+    return out.strip().strip("'\"")
+
+
+def _gtk3_setting(key):
+    path = os.path.expanduser("~/.config/gtk-3.0/settings.ini")
+    for line in _read_text(path).splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == key:
+            return value.strip()
+    return ""
+
+
+def _native_font_text():
+    raw = _gtk3_setting("gtk-font-name")
+    if not raw:
+        raw = _gsettings_get("org.gnome.desktop.interface", "font-name")
+    if not raw:
+        return ""
+    match = re.match(r"^(.*?)\s+(\d+(?:\.\d+)?)$", raw)
+    if match:
+        return f"{match.group(1)} ({match.group(2)}pt)"
+    return raw
+
+
+def _native_wm_text():
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").strip()
+    proto = os.environ.get("XDG_SESSION_TYPE", "").strip()
+    proto_text = {"wayland": "Wayland", "x11": "X11"}.get(proto.lower(), proto.title())
+    if shutil.which("hyprctl") and (
+        "hyprland" in desktop.lower() or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    ):
+        out = _run_capture(["hyprctl", "version"], timeout=2.0)
+        first = out.splitlines()[0] if out else ""
+        match = re.match(r"Hyprland\s+(\S+)", first)
+        name = f"Hyprland {match.group(1)}" if match else "Hyprland"
+    else:
+        name = desktop.split(":")[0] if desktop else ""
+    if not name:
+        return ""
+    if proto_text:
+        return f"{name} ({proto_text})"
+    return name
+
+
+def _native_cpu_text():
+    model = ""
+    for line in _read_text("/proc/cpuinfo").splitlines():
+        if line.lower().startswith("model name"):
+            model = line.split(":", 1)[1].strip()
+            break
+    if not model:
+        return ""
+    max_khz = 0
+    for path in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq"):
+        try:
+            max_khz = max(max_khz, int(_read_text(path).strip() or 0))
+        except ValueError:
+            pass
+    if max_khz:
+        mhz = max_khz / 1000.0
+        if mhz >= 1000:
+            return f"{model} @ {mhz / 1000:.2f} GHz"
+        return f"{model} @ {mhz:.0f} MHz"
+    return model
+
+
+def _native_gpu_text():
+    if not shutil.which("lspci"):
+        return ""
+    out = _run_capture(["lspci"], timeout=2.0)
+    parts = []
+    for line in out.splitlines():
+        lower = line.lower()
+        if (
+            "vga compatible controller" in lower
+            or "3d controller" in lower
+            or "display controller" in lower
+        ):
+            desc = line.split("controller:", 1)[-1].strip()
+            if desc:
+                parts.append(desc)
+    return " | ".join(parts)
+
+
+def _meminfo():
+    values = {}
+    for line in _read_text("/proc/meminfo").splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.strip().split()
+        if fields:
+            try:
+                values[key.strip()] = int(fields[0]) * 1024
+            except ValueError:
+                pass
+    return values
+
+
+def _native_memory_text():
+    mem = _meminfo()
+    total = mem.get("MemTotal", 0)
+    available = mem.get("MemAvailable", mem.get("MemFree", 0))
+    if total <= 0:
+        return ""
+    used = max(0, total - available)
+    pct = int(round(used / total * 100))
+    return f"{_fmt_bytes(used)} / {_fmt_bytes(total)} ({pct}%)"
+
+
+def _native_swap_text():
+    mem = _meminfo()
+    total = mem.get("SwapTotal", 0)
+    free = mem.get("SwapFree", 0)
+    if total <= 0:
+        return "—"
+    used = max(0, total - free)
+    pct = int(round(used / total * 100))
+    return f"{_fmt_bytes(used)} / {_fmt_bytes(total)} ({pct}%)"
+
+
+def _native_disk_text():
+    try:
+        stat = os.statvfs("/")
+    except OSError:
+        return ""
+    total = stat.f_blocks * stat.f_frsize
+    free = stat.f_bavail * stat.f_frsize
+    used = max(0, total - free)
+    if total <= 0:
+        return ""
+    fs = ""
+    for line in _read_text("/proc/mounts").splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] == "/":
+            fs = fields[2]
+            break
+    text = _fmt_disk_pair(used, total)
+    return f"{text} - {fs}" if fs else text
+
+
+def _native_battery_text():
+    parts = []
+    for path in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        cap = _read_text(os.path.join(path, "capacity")).strip()
+        if not cap:
+            continue
+        try:
+            cap_text = f"{int(round(float(cap)))}%"
+        except ValueError:
+            cap_text = cap
+        status = _read_text(os.path.join(path, "status")).strip()
+        if status:
+            cap_text += f" [{status}]"
+        parts.append(cap_text)
+    return " | ".join(parts) if parts else "—"
+
+
+def _native_ip_text():
+    if shutil.which("ip"):
+        out = _run_capture(
+            ["ip", "-j", "-4", "addr", "show", "scope", "global"], timeout=1.5
+        )
+        if out:
+            try:
+                data = json.loads(out)
+                for iface in data if isinstance(data, list) else []:
+                    for addr in iface.get("addr_info") or []:
+                        local = addr.get("local")
+                        prefix = addr.get("prefixlen")
+                        if local:
+                            return f"{local}/{prefix}" if prefix is not None else local
+            except ValueError:
+                pass
+        out = _run_capture(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=1.5
+        )
+        match = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+/\d+)", out)
+        if match:
+            return match.group(1)
+    return "—"
+
+
+def _looks_like_ip(token):
+    token = str(token or "").strip("[]() ,;")
+    if "%" in token:
+        token = token.split("%", 1)[0]
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            socket.inet_pton(family, token)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _active_network_interface():
+    if shutil.which("ip"):
+        out = _run_capture(["ip", "-j", "route", "show", "default"], timeout=1.5)
+        if out:
+            try:
+                routes = json.loads(out)
+                for route in routes if isinstance(routes, list) else []:
+                    if isinstance(route, dict) and route.get("dev"):
+                        return str(route["dev"])
+            except ValueError:
+                pass
+        out = _run_capture(["ip", "route", "show", "default"], timeout=1.5)
+        match = re.search(r"\bdev\s+(\S+)", out)
+        if match:
+            return match.group(1)
+    for line in _read_text("/proc/net/route").splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] == "00000000":
+            return fields[0]
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name != "lo":
+                return name
+    except OSError:
+        pass
+    return ""
+
+
+def _native_ipv6_text():
+    addresses = []
+    if shutil.which("ip"):
+        out = _run_capture(
+            ["ip", "-j", "-6", "addr", "show", "scope", "global"], timeout=1.5
+        )
+        if out:
+            try:
+                data = json.loads(out)
+                for iface in data if isinstance(data, list) else []:
+                    if iface.get("ifname") == "lo":
+                        continue
+                    for addr in iface.get("addr_info") or []:
+                        local = addr.get("local")
+                        if not local or local == "::1":
+                            continue
+                        prefix = addr.get("prefixlen")
+                        text = (
+                            f"{local}/{prefix}" if prefix is not None else str(local)
+                        )
+                        if text not in addresses:
+                            addresses.append(text)
+            except ValueError:
+                pass
+        if not addresses:
+            out = _run_capture(
+                ["ip", "-6", "-o", "addr", "show", "scope", "global"], timeout=1.5
+            )
+            for match in re.finditer(r"inet6\s+([0-9a-fA-F:]+/\d+)", out):
+                value = match.group(1)
+                if value != "::1/128" and value not in addresses:
+                    addresses.append(value)
+    return ", ".join(addresses) if addresses else "—"
+
+
+def _native_gateway_text():
+    gateways = []
+    if shutil.which("ip"):
+        for args in (
+            ["ip", "-j", "route", "show", "default"],
+            ["ip", "-j", "-6", "route", "show", "default"],
+        ):
+            out = _run_capture(args, timeout=1.5)
+            if not out:
+                continue
+            try:
+                routes = json.loads(out)
+            except ValueError:
+                continue
+            for route in routes if isinstance(routes, list) else []:
+                if not isinstance(route, dict):
+                    continue
+                gateway = route.get("gateway")
+                if gateway and str(gateway) not in gateways:
+                    gateways.append(str(gateway))
+    if not gateways:
+        for line in _read_text("/proc/net/route").splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 3 and fields[1] == "00000000":
+                try:
+                    gateway = socket.inet_ntoa(
+                        struct.pack("<L", int(fields[2], 16))
+                    )
+                except (OSError, ValueError, struct.error):
+                    continue
+                if gateway != "0.0.0.0" and gateway not in gateways:
+                    gateways.append(gateway)
+    return ", ".join(gateways) if gateways else "—"
+
+
+def _native_dns_text():
+    servers = []
+
+    def _add(value):
+        token = str(value or "").strip("[]() ,;")
+        if "%" in token:
+            token = token.split("%", 1)[0]
+        if _looks_like_ip(token) and token not in servers:
+            servers.append(token)
+
+    if shutil.which("resolvectl"):
+        out = _run_capture(["resolvectl", "dns"], timeout=1.5)
+        for line in out.splitlines():
+            for token in line.replace(":", " ").split():
+                if _looks_like_ip(token):
+                    _add(token)
+    if not servers:
+        for line in _read_text("/etc/resolv.conf").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            fields = stripped.split()
+            if len(fields) >= 2 and fields[0] == "nameserver":
+                _add(fields[1])
+    return ", ".join(servers) if servers else "—"
+
+
+def _native_mac_text(iface=None):
+    iface = iface or _active_network_interface()
+    if not iface:
+        return "—"
+    mac = _read_text(f"/sys/class/net/{iface}/address").strip()
+    if not mac or mac == "00:00:00:00:00:00":
+        return "—"
+    return mac
+
+
+def _is_wireless_interface(iface):
+    if not iface:
+        return False
+    base = f"/sys/class/net/{iface}"
+    if os.path.isdir(os.path.join(base, "wireless")):
+        return True
+    if os.path.isdir(os.path.join(base, "phy80211")):
+        return True
+    for line in _read_text("/proc/net/wireless").splitlines():
+        if line.strip().startswith(f"{iface}:"):
+            return True
+    return False
+
+
+def _wireless_interface():
+    active = _active_network_interface()
+    if active and _is_wireless_interface(active):
+        return active
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name != "lo" and _is_wireless_interface(name):
+                return name
+    except OSError:
+        pass
+    return ""
+
+
+def _parse_bitrate_mbps(text):
+    match = re.search(r"([\d.]+)\s*(K|M|G)?Bit/s", text)
+    if not match:
+        return 0.0
+    value = _num(match.group(1))
+    unit = match.group(2) or ""
+    if unit == "K":
+        value /= 1000.0
+    elif unit == "G":
+        value *= 1000.0
+    return value
+
+
+def _iw_link_info(iface):
+    info = {
+        "ssid": "",
+        "freq": 0.0,
+        "signal_dbm": None,
+        "rx_mbps": 0.0,
+        "tx_mbps": 0.0,
+    }
+    if not iface or not shutil.which("iw"):
+        return info
+    out = _run_capture(["iw", "dev", iface, "link"], timeout=1.5)
+    for line in out.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("SSID:"):
+            info["ssid"] = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("freq:"):
+            try:
+                info["freq"] = float(stripped.split(":", 1)[1].split()[0])
+            except (IndexError, ValueError):
+                pass
+        elif stripped.startswith("signal:"):
+            match = re.search(r"(-?\d+(?:\.\d+)?)\s*dBm", stripped)
+            if match:
+                try:
+                    info["signal_dbm"] = float(match.group(1))
+                except ValueError:
+                    pass
+        elif stripped.startswith("rx bitrate:"):
+            info["rx_mbps"] = _parse_bitrate_mbps(stripped)
+        elif stripped.startswith("tx bitrate:"):
+            info["tx_mbps"] = _parse_bitrate_mbps(stripped)
+    return info
+
+
+def _band_label(freq):
+    if freq <= 0:
+        return ""
+    if freq < 3000:
+        return "2.4 GHz"
+    if freq < 5925:
+        return "5 GHz"
+    return "6 GHz"
+
+
+def _signal_quality(dbm):
+    if dbm is None:
+        return None
+    quality = int(round(2 * (dbm + 100)))
+    return max(0, min(100, quality))
+
+
+def _native_wifi_text(iface=None):
+    iface = iface or _wireless_interface()
+    if not iface:
+        return "—"
+    info = _iw_link_info(iface)
+    ssid = info.get("ssid") or ""
+    freq = info.get("freq") or 0.0
+    signal_dbm = info.get("signal_dbm")
+    if not ssid and shutil.which("nmcli"):
+        out = _run_capture(
+            ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,FREQ,RATE", "dev", "wifi"],
+            timeout=1.5,
+        )
+        for line in out.splitlines():
+            if not line.startswith("*:"):
+                continue
+            fields = re.split(r"(?<!\\):", line)
+            if len(fields) < 5:
+                continue
+            ssid = fields[1].replace("\\:", ":")
+            try:
+                signal = float(fields[2])
+                signal_dbm = (signal / 2.0) - 100.0
+            except ValueError:
+                pass
+            match = re.search(r"([\d.]+)", fields[3])
+            if match:
+                mhz = _num(match.group(1))
+                freq = mhz if mhz > 0 else freq
+            break
+    if not ssid:
+        return "Not connected"
+    parts = [ssid]
+    band = _band_label(freq)
+    if band:
+        parts.append(band)
+    quality = _signal_quality(signal_dbm)
+    if quality is not None:
+        parts.append(f"{quality}% ({int(round(signal_dbm))} dBm)")
+    return " · ".join(parts)
+
+
+def _format_link_speed(mbps):
+    if mbps <= 0:
+        return "—"
+    if mbps >= 1000:
+        value = mbps / 1000.0
+        return f"{value:.2f}".rstrip("0").rstrip(".") + " Gbps"
+    return f"{mbps:.1f}".rstrip("0").rstrip(".") + " Mbps"
+
+
+def _native_link_text(iface=None):
+    iface = iface or _active_network_interface()
+    if not iface:
+        return "—"
+    if _is_wireless_interface(iface):
+        info = _iw_link_info(iface)
+        mbps = info.get("rx_mbps") or info.get("tx_mbps") or 0.0
+        if mbps > 0:
+            return _format_link_speed(mbps)
+    speed_raw = _read_text(f"/sys/class/net/{iface}/speed").strip()
+    try:
+        speed = float(speed_raw)
+    except ValueError:
+        speed = 0.0
+    if speed > 0:
+        return _format_link_speed(speed)
+    if shutil.which("ethtool"):
+        out = _run_capture(["ethtool", iface], timeout=1.5)
+        match = re.search(r"Speed:\s*(\d+)\s*Mb/s", out)
+        if match:
+            return _format_link_speed(float(match.group(1)))
+    return "—"
+
+
+def _native_display_text():
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    if shutil.which("hyprctl") and (
+        "hyprland" in desktop or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    ):
+        out = _run_capture(["hyprctl", "monitors", "-j"], timeout=2.0)
+        if out:
+            try:
+                monitors = json.loads(out)
+            except ValueError:
+                monitors = []
+            parts = []
+            for monitor in monitors if isinstance(monitors, list) else []:
+                if not isinstance(monitor, dict) or monitor.get("disabled"):
+                    continue
+                name = str(monitor.get("name") or "")
+                dtype = (
+                    "Builtin"
+                    if name.startswith(("eDP", "DSI", "LVDS"))
+                    else "External"
+                )
+                piece = _format_display_piece(
+                    monitor.get("width"),
+                    monitor.get("height"),
+                    monitor.get("refreshRate"),
+                    monitor.get("physicalWidth"),
+                    monitor.get("physicalHeight"),
+                    dtype,
+                )
+                if piece:
+                    parts.append(piece)
+            if parts:
+                return " | ".join(parts)
+    return "—"
+
+
+def _native_locale_text():
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value.split(".", 1)[0].split("@", 1)[0] or value
+    return "—"
+
+
+def collect_system_info():
+    """Collect system details, classified like fastfetch sections."""
+    os_rel = _parse_os_release()
+    by_type = _parse_fastfetch_json() or {}
+
+    # SYSTEM
+    system = []
+    os_obj = by_type.get("OS") if isinstance(by_type.get("OS"), dict) else {}
+    kernel_obj = by_type.get("Kernel") if isinstance(by_type.get("Kernel"), dict) else {}
+    os_name = (
+        os_obj.get("prettyName")
+        or os_obj.get("name")
+        or os_rel.get("PRETTY_NAME")
+        or os_rel.get("NAME")
+        or platform.system()
+        or "Linux"
+    )
+    arch = kernel_obj.get("architecture") or platform.machine()
+    system.append(("OS", f"{os_name} {arch}".strip()))
+
+    host_obj = by_type.get("Host") if isinstance(by_type.get("Host"), dict) else {}
+    host_name = str(host_obj.get("name") or "").strip()
+    host_version = str(
+        host_obj.get("version") or host_obj.get("family") or ""
+    ).strip()
+    if not host_name:
+        host_name = (
+            _read_text("/sys/class/dmi/id/product_name").strip()
+            or platform.node()
+        )
+    if not host_version:
+        host_version = (
+            _read_text("/sys/class/dmi/id/product_version").strip()
+            or _read_text("/sys/class/dmi/id/product_family").strip()
+        )
+    device_label = _device_type_label()
+    device_value = host_name or "—"
+    if host_name and host_version and host_version != host_name:
+        device_value = f"{host_name} ({host_version})"
+    system.append((device_label, device_value))
+
+    kernel_name = kernel_obj.get("name") or platform.system() or "Linux"
+    kernel_release = kernel_obj.get("release") or platform.release()
+    system.append(("Kernel", f"{kernel_name} {kernel_release}".strip()))
+
+    uptime_obj = by_type.get("Uptime")
+    if isinstance(uptime_obj, dict) and uptime_obj.get("uptime") is not None:
+        uptime_ms = _num(uptime_obj.get("uptime"))
+    else:
+        uptime_ms = _native_uptime_ms()
+    system.append(("Uptime", _format_uptime_ms(uptime_ms)))
+
+    packages_text = _format_packages(by_type.get("Packages"))
+    if not packages_text:
+        packages_text = _native_packages_text()
+    system.append(("Packages", packages_text or "—"))
+
+    # DESKTOP
+    desktop = []
+    wm_obj = by_type.get("WM")
+    wm_text = ""
+    if isinstance(wm_obj, dict):
+        wm_name = str(wm_obj.get("prettyName") or wm_obj.get("processName") or "").strip()
+        wm_version = str(wm_obj.get("version") or "").strip()
+        wm_proto = str(wm_obj.get("protocolName") or "").strip()
+        wm_text = " ".join(part for part in (wm_name, wm_version) if part)
+        if wm_proto and wm_text:
+            wm_text += f" ({wm_proto})"
+    if not wm_text:
+        wm_text = _native_wm_text()
+    desktop.append(("WM", wm_text or "—"))
+
+    theme_text = _join_result_values(by_type.get("Theme"), ("theme2", "theme1"))
+    if not theme_text:
+        theme_text = (
+            _gsettings_get("org.gnome.desktop.interface", "gtk-theme")
+            or _gtk3_setting("gtk-theme-name")
+        )
+    desktop.append(("Theme", theme_text or "—"))
+
+    icons_text = _join_result_values(by_type.get("Icons"), ("icons2", "icons1"))
+    if not icons_text:
+        icons_text = (
+            _gsettings_get("org.gnome.desktop.interface", "icon-theme")
+            or _gtk3_setting("gtk-icon-theme-name")
+        )
+    desktop.append(("Icons", icons_text or "—"))
+
+    font_obj = by_type.get("Font")
+    font_text = ""
+    if isinstance(font_obj, dict):
+        font_text = str(font_obj.get("display") or "").strip()
+        if not font_text:
+            fonts = font_obj.get("fonts") or []
+            if isinstance(fonts, list):
+                seen = []
+                for item in fonts:
+                    if isinstance(item, str) and item.strip() and item.strip() not in seen:
+                        seen.append(item.strip())
+                font_text = ", ".join(seen)
+    elif isinstance(font_obj, str):
+        font_text = font_obj.strip()
+    if not font_text:
+        font_text = _native_font_text()
+    desktop.append(("Font", font_text or "—"))
+
+    terminal_text = _native_terminal_text()
+    if not terminal_text:
+        term_obj = by_type.get("Terminal")
+        if isinstance(term_obj, dict):
+            term_name = str(
+                term_obj.get("prettyName") or term_obj.get("processName") or ""
+            ).strip()
+            term_version = str(term_obj.get("version") or "").strip()
+            if term_name and term_name not in TERMINAL_IGNORED:
+                terminal_text = f"{term_name} {term_version}".strip()
+    desktop.append(("Terminal", terminal_text or "—"))
+
+    shell_text = ""
+    shell_obj = by_type.get("Shell")
+    if isinstance(shell_obj, dict):
+        shell_name = str(
+            shell_obj.get("prettyName") or shell_obj.get("exeName") or ""
+        ).strip()
+        shell_version = str(shell_obj.get("version") or "").strip()
+        # When launched from the GTK app, fastfetch may report the Python
+        # parent as the shell; fall back to $SHELL in that case.
+        if shell_name and shell_name not in TERMINAL_IGNORED:
+            shell_text = f"{shell_name} {shell_version}".strip()
+    if not shell_text:
+        shell_text = _native_shell_text()
+    desktop.append(("Shell", shell_text or "—"))
+
+    locale_obj = by_type.get("Locale")
+    if isinstance(locale_obj, str):
+        locale_text = locale_obj.strip()
+    else:
+        locale_text = _native_locale_text()
+    desktop.append(("Locale", locale_text or "—"))
+
+    # HARDWARE
+    hardware = []
+    cpu_text = _format_cpu(by_type.get("CPU"))
+    if not cpu_text:
+        cpu_text = _native_cpu_text()
+    hardware.append(("CPU", cpu_text or "—"))
+
+    gpu_text = _format_gpus(by_type.get("GPU"))
+    if not gpu_text:
+        gpu_text = _native_gpu_text()
+    hardware.append(("GPU", gpu_text or "—"))
+
+    mem_obj = by_type.get("Memory")
+    mem_text = ""
+    if isinstance(mem_obj, dict):
+        total = _num(mem_obj.get("total"))
+        used = _num(mem_obj.get("used"))
+        if total > 0:
+            pct = int(round(used / total * 100))
+            mem_text = f"{_fmt_bytes(used)} / {_fmt_bytes(total)} ({pct}%)"
+    if not mem_text:
+        mem_text = _native_memory_text()
+    hardware.append(("RAM", mem_text or "—"))
+
+    swap_obj = by_type.get("Swap")
+    swap_text = ""
+    if isinstance(swap_obj, list) and swap_obj:
+        swap_used = sum(
+            _num(item.get("used"))
+            for item in swap_obj
+            if isinstance(item, dict)
+        )
+        swap_total = sum(
+            _num(item.get("total"))
+            for item in swap_obj
+            if isinstance(item, dict)
+        )
+        if swap_total > 0:
+            pct = int(round(swap_used / swap_total * 100))
+            swap_text = (
+                f"{_fmt_bytes(swap_used)} / {_fmt_bytes(swap_total)} ({pct}%)"
+            )
+    if not swap_text:
+        swap_text = _native_swap_text()
+    hardware.append(("Swap", swap_text or "—"))
+
+    disk_obj = by_type.get("Disk")
+    disk_text = ""
+    if isinstance(disk_obj, list) and disk_obj:
+        disks = [item for item in disk_obj if isinstance(item, dict)]
+        root_disk = next(
+            (item for item in disks if item.get("mountpoint") == "/"),
+            disks[0] if disks else None,
+        )
+        if root_disk:
+            byte_info = root_disk.get("bytes") or {}
+            total = _num(byte_info.get("total"))
+            free = _num(byte_info.get("free"))
+            used = max(0, total - free)
+            fs = str(root_disk.get("filesystem") or "").strip()
+            if total > 0:
+                disk_text = _fmt_disk_pair(used, total)
+                if fs:
+                    disk_text += f" - {fs}"
+    if not disk_text:
+        disk_text = _native_disk_text()
+    hardware.append(("Disk", disk_text or "—"))
+
+    battery_obj = by_type.get("Battery")
+    battery_text = ""
+    if isinstance(battery_obj, list) and battery_obj:
+        parts = []
+        for item in battery_obj:
+            if not isinstance(item, dict) or item.get("capacity") is None:
+                continue
+            try:
+                cap_text = f"{int(round(float(item.get('capacity'))))}%"
+            except (TypeError, ValueError):
+                cap_text = str(item.get("capacity"))
+            status = item.get("status")
+            if isinstance(status, list):
+                status_text = ", ".join(str(s) for s in status if s)
+            elif status:
+                status_text = str(status)
+            else:
+                status_text = ""
+            if status_text:
+                cap_text += f" [{status_text}]"
+            parts.append(cap_text)
+        battery_text = " | ".join(parts)
+    if not battery_text:
+        battery_text = _native_battery_text()
+    hardware.append(("Battery", battery_text or "—"))
+
+    display_obj = by_type.get("Display")
+    display_text = ""
+    if isinstance(display_obj, list) and display_obj:
+        parts = []
+        for item in display_obj:
+            if not isinstance(item, dict):
+                continue
+            output = item.get("output") if isinstance(item.get("output"), dict) else {}
+            physical = item.get("physical") if isinstance(item.get("physical"), dict) else {}
+            piece = _format_display_piece(
+                output.get("width"),
+                output.get("height"),
+                output.get("refreshRate"),
+                physical.get("width"),
+                physical.get("height"),
+                item.get("type"),
+            )
+            if piece:
+                parts.append(piece)
+        display_text = " | ".join(parts)
+    if not display_text:
+        display_text = _native_display_text()
+    hardware.append(("Display", display_text or "—"))
+
+    # NETWORK
+    network = []
+    ip_obj = by_type.get("LocalIp")
+    ip_text = ""
+    if isinstance(ip_obj, str):
+        ip_text = ip_obj.strip()
+    elif isinstance(ip_obj, list) and ip_obj:
+        entries = [item for item in ip_obj if isinstance(item, dict)]
+        chosen = None
+        for entry in entries:
+            default_route = entry.get("defaultRoute") or {}
+            if (
+                isinstance(default_route, dict)
+                and default_route.get("ipv4")
+                and entry.get("ipv4")
+            ):
+                chosen = entry
+                break
+        if chosen is None:
+            chosen = next((entry for entry in entries if entry.get("ipv4")), None)
+        if chosen is None and entries:
+            chosen = entries[0]
+        if chosen:
+            ip_text = str(chosen.get("ipv4") or chosen.get("ipv6") or "").strip()
+        if not ip_text:
+            parts = []
+            for entry in entries:
+                addr = entry.get("ipv4") or entry.get("ipv6")
+                if addr:
+                    parts.append(str(addr))
+            ip_text = ", ".join(parts)
+    if not ip_text:
+        ip_text = _native_ip_text()
+    network.append(("IP", ip_text or "—"))
+    network.append(("IPv6", _native_ipv6_text()))
+    network.append(("Gateway", _native_gateway_text()))
+    network.append(("DNS", _native_dns_text()))
+    network.append(("MAC", _native_mac_text()))
+    network.append(("Wi-Fi", _native_wifi_text()))
+    network.append(("Link", _native_link_text()))
+    network.append(("Mirrors", _current_arch_mirror(os_rel)))
+
+    sections = [
+        ("SYSTEM", "system", system),
+        ("DESKTOP", "desktop", desktop),
+        ("HARDWARE", "hardware", hardware),
+        ("NETWORK", "network", network),
+    ]
+    return {
+        "os": system[0][1],
+        "device_label": device_label,
+        "device": device_value,
+        "kernel": system[2][1],
+        "sections": sections,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +1614,220 @@ def _is_benign_shell_line(line):
 
 
 # ---------------------------------------------------------------------------
+# Log briefing (mirrors crates/devtrace-ai/src/brief.rs)
+# ---------------------------------------------------------------------------
+
+BIG_LOG_CHARS = 1200
+BIG_LOG_LINES = 25
+BRIEF_LINE_CHARS = 140
+MIN_BRIEF_LINES = 5
+MAX_BRIEF_LINES = 7
+
+_RELEVANT_LOG_KEYWORDS = (
+    "error", "fail", "fatal", "panic", "exception", "traceback", "critical",
+    "warn", "denied", "refused", "timeout", "timed out", "unable", "cannot",
+    "can't", "segfault", "segmentation", "oom", "out of memory", "killed",
+    "not found", "no such", "corrupt", "broken", "invalid", "unavailable",
+    "unresolved", "dependency", "caused by", "errno", "exit code", "exited",
+    "crash", "abort", "assert", "overflow", "permission", "authentication",
+    "disconnect", "reset by peer", "busy", "unsupported", "missing", "syntax",
+    "unhandled", "backtrace", "fault", "i/o error", "read-only",
+)
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_SEPARATOR_RE = re.compile(r"^[\s\-=_*#~+|.]+$")
+
+
+def is_big_log(message):
+    """Return True when a log message is large enough to be shortened."""
+    text = str(message or "")
+    if len(text) > BIG_LOG_CHARS:
+        return True
+    return text.count("\n") + 1 > BIG_LOG_LINES
+
+
+def _looks_like_relevant_log_line(line):
+    lower = str(line or "").lower()
+    return any(keyword in lower for keyword in _RELEVANT_LOG_KEYWORDS)
+
+
+def _strip_log_ansi(text):
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(text or ""))
+    cleaned = cleaned.replace("\r", "\n").replace("\t", " ")
+    return "".join(
+        ch for ch in cleaned
+        if ch == "\n" or (ord(ch) >= 32 and ord(ch) != 127)
+    )
+
+
+def _truncate_chars(text, max_chars):
+    text = str(text or "")
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 1:
+        return "…"
+    return text[: max_chars - 1] + "…"
+
+
+def _keyword_position(line):
+    lower = str(line or "").lower()
+    best = None
+    for keyword in _RELEVANT_LOG_KEYWORDS:
+        idx = lower.find(keyword)
+        if idx != -1 and (best is None or idx < best):
+            best = idx
+    return best
+
+
+def _smart_log_line(line, max_chars=BRIEF_LINE_CHARS):
+    line = str(line or "")
+    if len(line) <= max_chars:
+        return line
+    max_chars = max(max_chars, 32)
+    chars = list(line)
+    pos = _keyword_position(line)
+    if pos is not None:
+        if pos < max(0, max_chars - 16):
+            return _truncate_chars(line, max_chars)
+        budget = max(0, max_chars - 2)
+        start = max(0, pos - budget // 3)
+        end = min(len(chars), start + budget)
+        out = ("…" if start > 0 else "") + "".join(chars[start:end])
+        if end < len(chars):
+            out += "…"
+        return out
+    marker = " … "
+    available = max(0, max_chars - len(marker))
+    head = available // 2
+    tail = available - head
+    return "".join(chars[:head]) + marker + "".join(chars[len(chars) - tail:])
+
+
+def _spread_indices(indices, count):
+    if len(indices) <= count:
+        return list(indices)
+    if count <= 1:
+        return list(indices[:1])
+    out = []
+    last = len(indices) - 1
+    for slot in range(count):
+        pos = slot * last // (count - 1)
+        idx = indices[pos]
+        if not out or out[-1] != idx:
+            out.append(idx)
+    return out
+
+
+def _choose_log_indices(lines):
+    """Pick 5–7 line indices, prioritising relevant lines and nearby context."""
+    line_count = len(lines)
+    relevant = []
+    seen_relevant = set()
+    for idx, line in enumerate(lines):
+        if _looks_like_relevant_log_line(line):
+            key = line.lower()
+            if key not in seen_relevant:
+                seen_relevant.add(key)
+                relevant.append(idx)
+
+    if not relevant:
+        return _spread_indices(list(range(line_count)), MIN_BRIEF_LINES)
+
+    chosen = _spread_indices(relevant, MAX_BRIEF_LINES)
+    if len(chosen) >= MIN_BRIEF_LINES:
+        return chosen
+
+    anchors = list(chosen)
+    seen_text = {lines[idx].lower() for idx in chosen}
+    candidates = []
+    for idx in range(line_count):
+        if idx in chosen:
+            continue
+        dist = min(abs(anchor - idx) for anchor in anchors)
+        candidates.append((dist, idx))
+    candidates.sort()
+
+    for _dist, idx in candidates:
+        if len(chosen) >= MIN_BRIEF_LINES:
+            break
+        key = lines[idx].lower()
+        if key not in seen_text:
+            seen_text.add(key)
+            chosen.append(idx)
+    for _dist, idx in candidates:
+        if len(chosen) >= MIN_BRIEF_LINES:
+            break
+        if idx not in chosen:
+            chosen.append(idx)
+    return sorted(chosen)
+
+
+def _chunk_big_log_line(line):
+    if len(line) <= BRIEF_LINE_CHARS:
+        return [line]
+    target = MIN_BRIEF_LINES * BRIEF_LINE_CHARS
+    pos = _keyword_position(line)
+    if pos is not None:
+        desired = max(0, pos - target // 2)
+        max_start = max(0, len(line) - target)
+        start = min(desired, max_start)
+    else:
+        start = 0
+    end = min(len(line), start + target)
+    chunks = []
+    cursor = start
+    while cursor < end and len(chunks) < MAX_BRIEF_LINES:
+        chunk_end = min(end, cursor + BRIEF_LINE_CHARS)
+        chunk = line[cursor:chunk_end]
+        if cursor == start and start > 0:
+            chunk = "…" + chunk
+        if chunk_end == end and end < len(line):
+            chunk = chunk + "…"
+        chunk = _truncate_chars(chunk, BRIEF_LINE_CHARS)
+        if chunk.strip():
+            chunks.append(chunk)
+        cursor = chunk_end
+    if not chunks:
+        chunks.append(_truncate_chars(line, BRIEF_LINE_CHARS))
+    return chunks
+
+
+def brief_log_message(message):
+    """Condense a big log to a 5–7 line relevant excerpt; small logs unchanged."""
+    text = str(message or "")
+    if not is_big_log(text):
+        return text
+
+    cleaned = _strip_log_ansi(text)
+    total_chars = len(text)
+    raw_lines = cleaned.split("\n")
+    lines = [
+        line.strip() for line in raw_lines
+        if line.strip() and not _SEPARATOR_RE.match(line.strip())
+    ]
+    total_lines = max(1, len(lines))
+
+    if len(lines) < MIN_BRIEF_LINES:
+        kept = _chunk_big_log_line(" ".join(lines))
+    else:
+        kept = [
+            _smart_log_line(lines[idx], BRIEF_LINE_CHARS)
+            for idx in _choose_log_indices(lines)
+        ]
+
+    note = (
+        f" [condensed log: {len(kept)} of {total_lines} lines kept, "
+        f"{total_chars} chars total]"
+    )
+    if not kept:
+        return f"[condensed log: 0 of {total_lines} lines kept]"
+    body = "\n".join(kept)
+    return f"{body}{note}"
+
+
+# ---------------------------------------------------------------------------
 # Formatting helpers
 # ---------------------------------------------------------------------------
 
@@ -392,6 +1911,16 @@ def escape_markup(text):
     return GLib.markup_escape_text(str(text if text is not None else ""))
 
 
+def _model_completion_match(completion, key, it, _user_data=None):
+    """Case-insensitive substring match for the API model search field."""
+    store = completion.get_model()
+    try:
+        value = store.get_value(it, 0) or ""
+    except TypeError:
+        return False
+    return str(key).lower() in str(value).lower()
+
+
 def set_pointer_cursor(widget):
     def _on_realize(w):
         win = w.get_window()
@@ -439,6 +1968,23 @@ headerbar .title {
 headerbar .subtitle {
     color: rgba(255, 255, 255, 0.50);
     font-size: 11px;
+}
+
+headerbar button.sidebar-toggle {
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.05);
+    color: #e6e6ef;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 7px;
+    box-shadow: none;
+    padding: 4px 10px;
+    margin-right: 4px;
+    font-size: 12px;
+}
+
+headerbar button.sidebar-toggle:hover {
+    background-color: rgba(187, 134, 252, 0.16);
+    border-color: rgba(187, 134, 252, 0.45);
 }
 
 /* Sidebar */
@@ -1102,6 +2648,89 @@ textview text {
     font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
     font-size: 12px;
 }
+
+/* AI prompt input - mirrors the entry field look (rounding, border, focus) */
+.prompt-frame {
+    background-color: #181828;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+}
+
+.prompt-frame.focused {
+    border-color: #bb86fc;
+}
+
+textview.prompt-input,
+textview.prompt-input text {
+    background-color: transparent;
+    background-image: none;
+    color: #e6e6ef;
+    font-family: 'Noto Sans', 'Open Sans', 'Cantarell', 'DejaVu Sans', sans-serif;
+    font-size: 13px;
+    caret-color: #bb86fc;
+}
+
+/* System / OS information */
+.osinfo-panel {
+    border-left-width: 4px;
+    border-left-style: solid;
+}
+
+.osinfo-panel.system {
+    border-left-color: #bb86fc;
+    background-color: rgba(187, 134, 252, 0.05);
+}
+
+.osinfo-panel.desktop {
+    border-left-color: #a3e635;
+    background-color: rgba(163, 230, 53, 0.05);
+}
+
+.osinfo-panel.hardware {
+    border-left-color: #eab308;
+    background-color: rgba(234, 179, 8, 0.05);
+}
+
+.osinfo-panel.network {
+    border-left-color: #38bdf8;
+    background-color: rgba(56, 189, 248, 0.05);
+}
+
+.osinfo-heading {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}
+
+.osinfo-heading.system { color: #bb86fc; }
+.osinfo-heading.desktop { color: #a3e635; }
+.osinfo-heading.hardware { color: #eab308; }
+.osinfo-heading.network { color: #38bdf8; }
+
+.osinfo-label {
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.osinfo-label.system { color: #bb86fc; }
+.osinfo-label.desktop { color: #a3e635; }
+.osinfo-label.hardware { color: #eab308; }
+.osinfo-label.network { color: #38bdf8; }
+
+.osinfo-arrow {
+    color: rgba(255, 255, 255, 0.35);
+    font-size: 12px;
+}
+
+.osinfo-value {
+    color: #e6e6ef;
+    font-size: 13px;
+}
+
+separator.osinfo-sep {
+    background-color: rgba(255, 255, 255, 0.08);
+    min-height: 1px;
+}
 """
 
 
@@ -1137,6 +2766,7 @@ def load_css():
 class DevTraceWindow(Gtk.ApplicationWindow):
     NAV_ITEMS = [
         ("overview", "Overview"),
+        ("osinfo", "OS Information"),
         ("incidents", "Incidents"),
         ("kernel", "Kernel"),
         ("logs", "Log Explorer"),
@@ -1158,13 +2788,19 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.history_items = []
         self.incident_details_cache = {}
         self.expanded_incidents = set()
+        self.expanded_kernel_events = set()
+        self.shortened_incident_logs = set()
+        self.expanded_timeline_logs = set()
+        self.shortened_kernel_logs = set()
+        self.logs_shorten_big = False
+        self.sidebar_collapsed = False
+        self._log_events = []
+        self.ai_full_log_keys = set()
         self.incident_search_matches = None
         self.incident_results = []
         self.kernel_events = []
         self.selected_kernel_event = None
-        self.kernel_result_visible = False
         self.overview_detail_kind = None
-        self._kernel_investigating = False
         self.api_available_models = []
         self._last_effective_provider = ""
         self.monitoring_enabled = False
@@ -1172,7 +2808,6 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.nav_buttons = {}
         self.current_section = "overview"
         self.one_line_fix_text = ""
-        self._combo_updating = False
         self._logs_loaded = False
         self._investigating = False
         self._provider_key_saved = False
@@ -1181,12 +2816,22 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self._api_models_updating = False
         self._api_fetching = False
         self._api_generation = 0
+        self._osinfo_refreshing = False
+        self._osinfo_signature = None
+        self.osinfo_value_labels = {}
 
         # Dark titlebar
         header = Gtk.HeaderBar()
         header.set_title("DevTrace")
         header.set_subtitle("Linux Diagnostics")
         header.set_show_close_button(True)
+
+        self.sidebar_toggle_btn = Gtk.Button(label="☰  Hide sidebar")
+        self.sidebar_toggle_btn.set_tooltip_text("Collapse the navigation sidebar")
+        self.sidebar_toggle_btn.get_style_context().add_class("sidebar-toggle")
+        self.sidebar_toggle_btn.connect("clicked", lambda _b: self._toggle_sidebar())
+        set_pointer_cursor(self.sidebar_toggle_btn)
+        header.pack_start(self.sidebar_toggle_btn)
         self.set_titlebar(header)
 
         # Root layout: Sidebar + Main Area
@@ -1194,8 +2839,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         root.get_style_context().add_class("app-root")
         self.add(root)
 
-        sidebar = self._build_sidebar()
-        root.pack_start(sidebar, False, False, 0)
+        self.sidebar = self._build_sidebar()
+        root.pack_start(self.sidebar, False, False, 0)
 
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -1203,6 +2848,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.stack.get_style_context().add_class("main-stack")
 
         self.stack.add_named(self._wrap_scroll(self._build_overview_page()), "overview")
+        self.stack.add_named(self._wrap_scroll(self._build_osinfo_page()), "osinfo")
         self.stack.add_named(self._wrap_scroll(self._build_incidents_page()), "incidents")
         self.stack.add_named(self._wrap_scroll(self._build_kernel_page()), "kernel")
         self.stack.add_named(self._wrap_scroll(self._build_logs_page()), "logs")
@@ -1215,9 +2861,10 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.show_all()
         self._switch_section("overview")
 
-        # Initial load + periodic overview refresh (every 10s)
+        # Initial load + periodic overview (10s) and OS info (3s) refresh
         GLib.timeout_add(80, self._initial_load)
         GLib.timeout_add_seconds(10, self._periodic_refresh)
+        GLib.timeout_add_seconds(3, self._periodic_osinfo_refresh)
 
     def _wrap_scroll(self, child):
         scroll = Gtk.ScrolledWindow()
@@ -1269,6 +2916,17 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         return side
 
+    def _toggle_sidebar(self):
+        self.sidebar_collapsed = not self.sidebar_collapsed
+        if self.sidebar_collapsed:
+            self.sidebar.hide()
+            self.sidebar_toggle_btn.set_label("☰  Show sidebar")
+            self.sidebar_toggle_btn.set_tooltip_text("Expand the navigation sidebar")
+        else:
+            self.sidebar.show_all()
+            self.sidebar_toggle_btn.set_label("☰  Hide sidebar")
+            self.sidebar_toggle_btn.set_tooltip_text("Collapse the navigation sidebar")
+
     def _switch_section(self, key):
         self.current_section = key
         for k, btn in self.nav_buttons.items():
@@ -1292,6 +2950,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.load_provider_config()
         elif key == "history":
             self.load_history()
+        elif key == "osinfo":
+            self.refresh_osinfo()
 
     # ------------------------------------------------------------------
     # Shared UI helpers
@@ -1386,6 +3046,67 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             bar.pack_start(clear_btn, False, False, 0)
 
         return bar, entry
+
+    def _make_info_rows_grid(self, rows, css_class, store=None):
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
+        grid.set_hexpand(True)
+        for idx, (label, value) in enumerate(rows):
+            name = Gtk.Label(label=str(label))
+            name.set_halign(Gtk.Align.END)
+            name.set_valign(Gtk.Align.START)
+            name_ctx = name.get_style_context()
+            name_ctx.add_class("osinfo-label")
+            name_ctx.add_class(css_class)
+
+            arrow = Gtk.Label(label="➜")
+            arrow.set_valign(Gtk.Align.START)
+            arrow.get_style_context().add_class("osinfo-arrow")
+
+            val_text = "—" if value in (None, "") else str(value)
+            val = Gtk.Label(label=val_text)
+            val.set_halign(Gtk.Align.START)
+            val.set_xalign(0.0)
+            val.set_hexpand(True)
+            val.set_line_wrap(True)
+            val.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            val.set_selectable(True)
+            val.get_style_context().add_class("osinfo-value")
+            if store is not None:
+                store[(css_class, str(label))] = val
+
+            grid.attach(name, 0, idx, 1, 1)
+            grid.attach(arrow, 1, idx, 1, 1)
+            grid.attach(val, 2, idx, 1, 1)
+        return grid
+
+    def _make_osinfo_panel(self, title, rows, css_class):
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        panel.set_hexpand(True)
+        ctx = panel.get_style_context()
+        ctx.add_class("panel")
+        ctx.add_class("osinfo-panel")
+        ctx.add_class(css_class)
+
+        heading = Gtk.Label(label=title)
+        heading.set_halign(Gtk.Align.START)
+        heading_ctx = heading.get_style_context()
+        heading_ctx.add_class("osinfo-heading")
+        heading_ctx.add_class(css_class)
+        panel.pack_start(heading, False, False, 0)
+
+        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        sep.get_style_context().add_class("osinfo-sep")
+        panel.pack_start(sep, False, False, 0)
+
+        panel.pack_start(
+            self._make_info_rows_grid(
+                rows, css_class, store=self.osinfo_value_labels
+            ),
+            True,
+            True,
+            0,
+        )
+        return panel
 
     # ------------------------------------------------------------------
     # Overview page
@@ -1497,6 +3218,29 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.stat_cards[key] = click
         page.pack_start(stats, False, False, 0)
 
+        # System summary panel (OS / device / kernel)
+        system_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        system_panel.get_style_context().add_class("panel")
+        system_panel.get_style_context().add_class("osinfo-panel")
+        system_panel.get_style_context().add_class("system")
+        sys_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sys_title = Gtk.Label(label="SYSTEM")
+        sys_title.set_halign(Gtk.Align.START)
+        sys_ctx = sys_title.get_style_context()
+        sys_ctx.add_class("osinfo-heading")
+        sys_ctx.add_class("system")
+        sys_view = Gtk.Button(label="OS Information →")
+        sys_view.get_style_context().add_class("btn-small")
+        sys_view.connect("clicked", lambda _b: self._switch_section("osinfo"))
+        set_pointer_cursor(sys_view)
+        sys_hdr.pack_start(sys_title, True, True, 0)
+        sys_hdr.pack_end(sys_view, False, False, 0)
+        system_panel.pack_start(sys_hdr, False, False, 0)
+        self.overview_system_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        system_panel.pack_start(self.overview_system_box, False, False, 0)
+        page.pack_start(system_panel, False, False, 0)
+        self._render_overview_system_info(collect_overview_system_info())
+
         # Environment panel
         env_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         env_panel.get_style_context().add_class("panel")
@@ -1541,6 +3285,101 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(recent_panel, False, False, 0)
 
         return page
+
+    def _render_overview_system_info(self, info):
+        self._clear_box(self.overview_system_box)
+        rows = [
+            ("OS", info.get("os")),
+            (info.get("device_label") or "Device", info.get("device")),
+            ("Kernel", info.get("kernel")),
+        ]
+        self.overview_system_box.pack_start(
+            self._make_info_rows_grid(rows, "system"), True, True, 0
+        )
+        self.overview_system_box.show_all()
+
+    # ------------------------------------------------------------------
+    # OS Information page
+    # ------------------------------------------------------------------
+
+    def _build_osinfo_page(self):
+        page = self._make_page_container()
+        page.pack_start(
+            self._make_page_header(
+                "OS Information",
+                "System, desktop, hardware, and network details for this machine.",
+                on_refresh=self.refresh_osinfo,
+                refresh_tip="Refresh OS information",
+            ),
+            False,
+            False,
+            0,
+        )
+        self.osinfo_source_label = Gtk.Label(label="")
+        self.osinfo_source_label.set_halign(Gtk.Align.START)
+        self.osinfo_source_label.get_style_context().add_class("meta-text")
+        page.pack_start(self.osinfo_source_label, False, False, 0)
+
+        self.osinfo_grid = Gtk.Grid(
+            column_homogeneous=True, column_spacing=14, row_spacing=14
+        )
+        self.osinfo_grid.set_hexpand(True)
+        page.pack_start(self.osinfo_grid, False, False, 0)
+        self.refresh_osinfo()
+        return page
+
+    def refresh_osinfo(self):
+        if self._osinfo_refreshing:
+            return
+        self._osinfo_refreshing = True
+
+        def _worker():
+            info = None
+            try:
+                info = collect_system_info()
+            except Exception:
+                info = None
+            GLib.idle_add(_done, info)
+
+        def _done(info):
+            self._osinfo_refreshing = False
+            if info is not None:
+                self._apply_osinfo(info)
+            return False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_osinfo(self, info):
+        sections = info.get("sections") or []
+        signature = [
+            (title, css_class, tuple(str(label) for label, _ in rows))
+            for title, css_class, rows in sections
+        ]
+        if signature != self._osinfo_signature:
+            self._clear_box(self.osinfo_grid)
+            self.osinfo_value_labels = {}
+            positions = {
+                "system": (0, 0),
+                "desktop": (1, 0),
+                "hardware": (0, 1),
+                "network": (1, 1),
+            }
+            for idx, (title, css_class, rows) in enumerate(sections):
+                col, row = positions.get(css_class, (idx % 2, idx // 2))
+                panel = self._make_osinfo_panel(title, rows, css_class)
+                self.osinfo_grid.attach(panel, col, row, 1, 1)
+            self.osinfo_grid.show_all()
+            self._osinfo_signature = signature
+        else:
+            for _title, css_class, rows in sections:
+                for label, value in rows:
+                    widget = self.osinfo_value_labels.get((css_class, str(label)))
+                    if widget is not None:
+                        widget.set_text(
+                            "—" if value in (None, "") else str(value)
+                        )
+        source = "fastfetch" if shutil.which("fastfetch") else "local system files"
+        self.osinfo_source_label.set_text(f"Collected locally from {source}.")
 
     def toggle_monitoring(self):
         target = not bool(self.monitoring_enabled)
@@ -1595,6 +3434,13 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         # Reset all in-memory UI state and views; storage has been cleared.
         self.expanded_incidents.clear()
+        self.expanded_kernel_events.clear()
+        self.shortened_incident_logs.clear()
+        self.expanded_timeline_logs.clear()
+        self.shortened_kernel_logs.clear()
+        self.logs_shorten_big = False
+        self._log_events = []
+        self.ai_full_log_keys.clear()
         self.incident_details_cache.clear()
         self.incidents = []
         self.incident_results = []
@@ -1619,13 +3465,13 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 entry.set_text("")
         if hasattr(self, "inc_severity_combo"):
             self.inc_severity_combo.set_active_id("all")
+        self._set_ai_prompt("")
 
         for box_name in (
             "recent_box",
             "incident_list_box",
             "log_list_box",
             "kernel_list_box",
-            "kernel_result_body",
             "ai_picker_list",
             "ai_selected_box",
             "ai_result_body",
@@ -1634,10 +3480,12 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             box = getattr(self, box_name, None)
             if box is not None:
                 self._clear_box(box)
-        for panel_name in ("kernel_result_panel", "ai_result_panel"):
-            panel = getattr(self, panel_name, None)
-            if panel is not None:
-                panel.hide()
+        if hasattr(self, "ai_result_panel"):
+            self.ai_result_panel.hide()
+        if hasattr(self, "ai_status_label"):
+            self.ai_status_label.set_text("")
+        if hasattr(self, "ai_error_box"):
+            self._clear_box(self.ai_error_box)
         for key in ("critical", "error", "warning", "kernel"):
             self.stat_values[key].set_text("0")
         self.inc_count_label.set_text("Showing 0 of 0 incident(s)")
@@ -1763,10 +3611,22 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         )
         page.pack_start(search_bar, False, False, 0)
 
+        meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.log_count_label = Gtk.Label(label="")
         self.log_count_label.set_halign(Gtk.Align.START)
         self.log_count_label.get_style_context().add_class("meta-text")
-        page.pack_start(self.log_count_label, False, False, 0)
+        meta_row.pack_start(self.log_count_label, True, True, 0)
+        self.log_shorten_btn = Gtk.Button(label="Show relevant only")
+        self.log_shorten_btn.get_style_context().add_class("btn-small")
+        self.log_shorten_btn.set_tooltip_text(
+            "Toggle big logs between their full details and a shortened view "
+            "containing only relevant lines"
+        )
+        self.log_shorten_btn.set_no_show_all(True)
+        self.log_shorten_btn.connect("clicked", lambda _b: self._toggle_logs_shorten())
+        set_pointer_cursor(self.log_shorten_btn)
+        meta_row.pack_end(self.log_shorten_btn, False, False, 0)
+        page.pack_start(meta_row, False, False, 0)
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("log-panel")
@@ -1790,7 +3650,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "Kernel Errors",
-                "Kernel journal errors and informational messages only. Kernel entries are excluded from Incidents, Recent Incidents, Log Explorer, and AI incident search. Start investigations directly from this pane.",
+                "Kernel journal errors and informational messages only. Kernel entries are excluded from Incidents, Recent Incidents, Log Explorer, and AI incident search. Click an error to expand details, or use Investigate with AI to open it in the AI Investigation tab.",
                 on_refresh=self.load_kernel_events,
                 refresh_tip="Refresh kernel events",
             ),
@@ -1813,18 +3673,6 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         self.kernel_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         page.pack_start(self.kernel_list_box, False, False, 0)
-
-        self.kernel_result_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.kernel_result_panel.get_style_context().add_class("panel")
-        self.kernel_result_panel.set_no_show_all(True)
-        self.kernel_result_title = Gtk.Label(label="Kernel investigation")
-        self.kernel_result_title.set_halign(Gtk.Align.START)
-        self.kernel_result_title.get_style_context().add_class("section-heading")
-        self.kernel_result_panel.pack_start(self.kernel_result_title, False, False, 0)
-        self.kernel_result_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.kernel_result_panel.pack_start(self.kernel_result_body, False, False, 0)
-        self.kernel_result_panel.hide()
-        page.pack_start(self.kernel_result_panel, False, False, 0)
         return page
 
     def search_kernel_events(self):
@@ -1834,8 +3682,6 @@ class DevTraceWindow(Gtk.ApplicationWindow):
     def _clear_kernel_search(self):
         self.kernel_search.set_text("")
         self._clear_box(self.kernel_list_box)
-        self._clear_box(self.kernel_result_body)
-        self.kernel_result_panel.hide()
         self.kernel_count_label.set_text("")
         self.load_kernel_events()
 
@@ -1866,6 +3712,131 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         if isinstance(self.stat_values.get("kernel"), Gtk.Label):
             self.stat_values["kernel"].set_text(str(len(events)))
 
+    def _toggle_kernel_short_log(self, ev, container):
+        ev_id = str(ev.get("id") or "")
+        if not ev_id:
+            return
+        if ev_id in self.shortened_kernel_logs:
+            self.shortened_kernel_logs.discard(ev_id)
+        else:
+            self.shortened_kernel_logs.add(ev_id)
+        self._populate_kernel_details(ev, container)
+        container.show_all()
+
+    def _populate_kernel_details(self, ev, container):
+        self._clear_box(container)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        panel.get_style_context().add_class("timeline-panel")
+        ev_id = str(ev.get("id") or "")
+
+        full_msg = str(
+            ev.get("original_message")
+            or ev.get("normalized_message")
+            or "No message available."
+        )
+        big_msg = is_big_log(full_msg)
+        shortened = bool(ev_id) and ev_id in self.shortened_kernel_logs
+
+        heading_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        heading = Gtk.Label(label="COMPLETE KERNEL ERROR")
+        heading.set_halign(Gtk.Align.START)
+        heading.get_style_context().add_class("block-label")
+        heading_row.pack_start(heading, True, True, 0)
+        if big_msg and ev_id:
+            toggle_btn = Gtk.Button(
+                label="Show full log" if shortened else "Show relevant only"
+            )
+            toggle_btn.get_style_context().add_class("btn-small")
+            toggle_btn.set_tooltip_text(
+                "Toggle between the full detailed log and a shortened view "
+                "with only relevant lines"
+            )
+            toggle_btn.connect(
+                "clicked",
+                lambda _b, event=ev: (
+                    self._toggle_kernel_short_log(event, container), None
+                )[1],
+            )
+            set_pointer_cursor(toggle_btn)
+            heading_row.pack_end(toggle_btn, False, False, 0)
+        panel.pack_start(heading_row, False, False, 0)
+
+        if shortened:
+            note = Gtk.Label(
+                label="Shortened view: this big log is condensed to a 5–7 line relevant excerpt."
+            )
+            note.set_halign(Gtk.Align.START)
+            note.set_xalign(0.0)
+            note.set_line_wrap(True)
+            note.get_style_context().add_class("meta-text")
+            panel.pack_start(note, False, False, 0)
+
+        display_msg = (
+            brief_log_message(full_msg) if shortened and big_msg else full_msg
+        )
+        msg_lbl = Gtk.Label(label=display_msg)
+        msg_lbl.set_halign(Gtk.Align.START)
+        msg_lbl.set_xalign(0.0)
+        msg_lbl.set_line_wrap(True)
+        msg_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        msg_lbl.set_selectable(True)
+        msg_lbl.get_style_context().add_class("mono-text")
+        panel.pack_start(msg_lbl, False, False, 0)
+
+        normalized = str(ev.get("normalized_message") or "").strip()
+        metadata = ev.get("metadata")
+        details = [
+            ("Source", str(ev.get("source") or "—")),
+            ("Priority", str(ev.get("priority") or "—")),
+            ("Timestamp", str(ev.get("timestamp") or "—")),
+            (
+                "Application / service",
+                str(ev.get("application") or ev.get("service") or "kernel"),
+            ),
+            ("Fingerprint", str(ev.get("fingerprint") or "—")),
+        ]
+        if normalized and normalized != full_msg:
+            details.insert(1, ("Normalized message", normalized))
+        if metadata:
+            if isinstance(metadata, (dict, list)):
+                try:
+                    meta_text = json.dumps(metadata, sort_keys=True)
+                except Exception:
+                    meta_text = str(metadata)
+            else:
+                meta_text = str(metadata)
+            if meta_text and meta_text != "{}":
+                details.append(("Metadata", meta_text))
+
+        if shortened:
+            details = [
+                (
+                    key,
+                    brief_log_message(value)
+                    if key in ("Normalized message", "Metadata") and is_big_log(value)
+                    else value,
+                )
+                for key, value in details
+            ]
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=4)
+        for row, (key, value) in enumerate(details):
+            k_lbl = Gtk.Label(label=f"{key}:")
+            k_lbl.set_halign(Gtk.Align.START)
+            k_lbl.set_valign(Gtk.Align.START)
+            k_lbl.get_style_context().add_class("meta-text")
+            v_lbl = Gtk.Label(label=value)
+            v_lbl.set_halign(Gtk.Align.START)
+            v_lbl.set_xalign(0.0)
+            v_lbl.set_line_wrap(True)
+            v_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            v_lbl.set_selectable(True)
+            v_lbl.get_style_context().add_class("body-text")
+            grid.attach(k_lbl, 0, row, 1, 1)
+            grid.attach(v_lbl, 1, row, 1, 1)
+        panel.pack_start(grid, False, False, 0)
+        container.pack_start(panel, False, False, 0)
+
     def render_kernel_events(self, events=None):
         if events is None:
             events = self.kernel_events
@@ -1894,84 +3865,92 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             return
 
         for ev in filtered:
+            eid = str(ev.get("id") or "")
             sev = normalize_severity(ev.get("priority"))
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             card.get_style_context().add_class("incident-card")
             card.get_style_context().add_class("compact")
             card.get_style_context().add_class(sev)
 
+            expanded = bool(eid) and eid in self.expanded_kernel_events
+
+            header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             ts = Gtk.Label(label=format_time(ev.get("timestamp")))
             ts.get_style_context().add_class("log-time")
             top.pack_start(ts, False, False, 0)
             top.pack_end(self._make_badge(sev, sev), False, False, 0)
-            card.pack_start(top, False, False, 0)
+            header.pack_start(top, False, False, 0)
 
-            msg = Gtk.Label(label=str(ev.get("original_message") or ev.get("normalized_message") or ""))
+            raw_msg = str(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ""
+            )
+            msg = Gtk.Label(label=raw_msg)
             msg.set_halign(Gtk.Align.START)
             msg.set_xalign(0.0)
             msg.set_line_wrap(True)
             msg.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
             msg.set_selectable(True)
             msg.get_style_context().add_class("mono-text")
-            card.pack_start(msg, False, False, 0)
+            header.pack_start(msg, False, False, 0)
+
+            hint_lbl = Gtk.Label(
+                label="Click error to collapse complete error" if expanded
+                else "Click error to expand complete error"
+            )
+            hint_lbl.set_halign(Gtk.Align.START)
+            hint_lbl.set_xalign(0.0)
+            hint_lbl.get_style_context().add_class("meta-text")
+            header.pack_start(hint_lbl, False, False, 0)
+
+            click_area = Gtk.EventBox()
+            click_area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            set_pointer_cursor(click_area)
+            click_area.add(header)
+            card.pack_start(click_area, False, False, 0)
+
+            details_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            details_container.hide()
+            card.pack_start(details_container, False, False, 0)
 
             actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             inv_btn = Gtk.Button(label="Investigate with AI →")
             inv_btn.get_style_context().add_class("btn-small")
             inv_btn.connect(
                 "clicked",
-                lambda _b, eid=str(ev.get("id") or ""): self.start_kernel_investigation(eid),
+                lambda _b, event_id=eid: self.select_kernel_event(event_id, switch_tab=True),
             )
             set_pointer_cursor(inv_btn)
             actions.pack_start(inv_btn, False, False, 0)
             card.pack_start(actions, False, False, 0)
+
+            if expanded:
+                self._populate_kernel_details(ev, details_container)
+                details_container.show_all()
+
+            def _toggle(_w, _e, event_id=eid, ev_ref=ev, box=details_container, hint=hint_lbl):
+                if event_id and event_id in self.expanded_kernel_events:
+                    self.expanded_kernel_events.discard(event_id)
+                    self._clear_box(box)
+                    box.hide()
+                    hint.set_text("Click error to expand complete error")
+                else:
+                    if event_id:
+                        self.expanded_kernel_events.add(event_id)
+                    self._populate_kernel_details(ev_ref, box)
+                    box.show_all()
+                    hint.set_text("Click error to collapse complete error")
+                return True
+
+            click_area.connect("button-press-event", _toggle)
             self.kernel_list_box.pack_start(card, False, False, 0)
         self.kernel_list_box.show_all()
 
     def start_kernel_investigation(self, event_id):
-        if self._kernel_investigating or not event_id:
-            return
-        self._kernel_investigating = True
-        self._clear_box(self.kernel_result_body)
-        self.kernel_result_body.pack_start(
-            Gtk.Label(label="Investigating kernel event with AI…"), False, False, 0
-        )
-        self.kernel_result_body.show_all()
-        self.kernel_result_panel.set_no_show_all(False)
-        self.kernel_result_panel.show_all()
-
-        def _worker():
-            res, err = ipc_call("diagnosis.start", {"event_id": event_id}, timeout=90)
-            GLib.idle_add(_done, res, err)
-
-        def _done(res, err):
-            self._kernel_investigating = False
-            self._clear_box(self.kernel_result_body)
-            if err:
-                self.kernel_result_body.pack_start(self._make_error_note(err), False, False, 0)
-                self.kernel_result_body.show_all()
-                self.kernel_result_panel.show_all()
-                return False
-            if not isinstance(res, dict):
-                self.kernel_result_body.pack_start(
-                    self._make_error_note("Unexpected response from daemon."), False, False, 0
-                )
-                self.kernel_result_body.show_all()
-                return False
-            diagnosis = res.get("diagnosis") or {}
-            self._render_diagnosis_into(diagnosis, self.kernel_result_body)
-            self.kernel_result_panel.show_all()
-            entry = {
-                "id": res.get("id") or str(uuid_mod.uuid4()),
-                "at": res.get("at") or datetime.now(timezone.utc).isoformat(),
-                "incident": res.get("incident") or {"id": "", "title": "Kernel event", "severity": "error", "status": "open"},
-                "diagnosis": diagnosis,
-            }
-            self.session_history.insert(0, entry)
-            return False
-
-        threading.Thread(target=_worker, daemon=True).start()
+        """Compatibility alias: redirect kernel events to the AI Investigation tab."""
+        self.select_kernel_event(event_id, switch_tab=True)
 
     # ------------------------------------------------------------------
     # AI Investigation page (search + working selection + timeline + fix)
@@ -1982,7 +3961,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "AI Investigation",
-                "Pick any incident below and send redacted context to your configured AI provider. API keys, tokens, and emails never leave your machine.",
+                "Search for a problem (or open one from the Incidents or Kernel tab), write your prompt, and send redacted context to your configured AI provider. Condensed mode (default) sends big logs as 5–7 line relevant excerpts and keeps the incident, metadata, and logs within 7,000 tokens plus 1,000 tokens for your prompt. Use the per-incident toggle to send full logs with no token limit. API keys, tokens, and emails never leave your machine.",
             ),
             False,
             False,
@@ -1992,12 +3971,14 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_error_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         page.pack_start(self.ai_error_box, False, False, 0)
 
-        # Problem selector panel with Search button + ComboBox + clickable list
+        # Compact problem finder: search bar only. Matching incidents are
+        # listed only while searching; there is no dropdown and no
+        # always-visible recent-problems list.
         picker_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         picker_panel.get_style_context().add_class("panel")
 
         picker_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        picker_title = Gtk.Label(label="Choose an incident to investigate")
+        picker_title = Gtk.Label(label="Find a problem to investigate")
         picker_title.set_halign(Gtk.Align.START)
         picker_title.get_style_context().add_class("section-heading")
         picker_hdr.pack_start(picker_title, True, True, 0)
@@ -2011,22 +3992,14 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_search.connect("changed", lambda _e: self._refresh_ai_picker())
         picker_panel.pack_start(search_bar, False, False, 0)
 
-        combo_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        combo_lbl = Gtk.Label(label="Dropdown:")
-        combo_lbl.get_style_context().add_class("meta-text")
-        self.ai_combo = Gtk.ComboBoxText()
-        self.ai_combo.set_hexpand(True)
-        self.ai_combo.connect("changed", self._on_ai_combo_changed)
-        combo_row.pack_start(combo_lbl, False, False, 0)
-        combo_row.pack_start(self.ai_combo, True, True, 0)
-        picker_panel.pack_start(combo_row, False, False, 0)
-
-        picker_scroll = Gtk.ScrolledWindow()
-        picker_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        picker_scroll.set_size_request(-1, 210)
+        self.ai_results_scroll = Gtk.ScrolledWindow()
+        self.ai_results_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.ai_results_scroll.set_size_request(-1, 200)
+        self.ai_results_scroll.set_no_show_all(True)
+        self.ai_results_scroll.hide()
         self.ai_picker_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        picker_scroll.add(self.ai_picker_list)
-        picker_panel.pack_start(picker_scroll, False, False, 0)
+        self.ai_results_scroll.add(self.ai_picker_list)
+        picker_panel.pack_start(self.ai_results_scroll, False, False, 0)
 
         page.pack_start(picker_panel, False, False, 0)
 
@@ -2041,8 +4014,52 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_selected_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         sel_panel.pack_start(self.ai_selected_box, False, False, 0)
 
+        prompt_lbl = Gtk.Label(label="Your prompt for the AI")
+        prompt_lbl.set_halign(Gtk.Align.START)
+        prompt_lbl.set_xalign(0.0)
+        prompt_lbl.get_style_context().add_class("block-label")
+        sel_panel.pack_start(prompt_lbl, False, False, 0)
+
+        self.ai_prompt_hint = Gtk.Label(
+            label="Describe what you want the AI to investigate or focus on "
+            "(for example: why did this happen and what should I fix first?)."
+        )
+        self.ai_prompt_hint.set_halign(Gtk.Align.START)
+        self.ai_prompt_hint.set_xalign(0.0)
+        self.ai_prompt_hint.set_line_wrap(True)
+        self.ai_prompt_hint.get_style_context().add_class("meta-text")
+        sel_panel.pack_start(self.ai_prompt_hint, False, False, 0)
+
+        prompt_scroll = Gtk.ScrolledWindow()
+        prompt_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        prompt_scroll.set_size_request(-1, 96)
+        prompt_scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        prompt_scroll.get_style_context().add_class("prompt-frame")
+        self.ai_prompt_frame = prompt_scroll
+        self.ai_prompt_view = Gtk.TextView()
+        self.ai_prompt_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.ai_prompt_view.set_accepts_tab(False)
+        self.ai_prompt_view.set_left_margin(12)
+        self.ai_prompt_view.set_right_margin(12)
+        self.ai_prompt_view.set_top_margin(9)
+        self.ai_prompt_view.set_bottom_margin(9)
+        self.ai_prompt_view.get_style_context().add_class("prompt-input")
+
+        def _prompt_focus_in(_w, _e):
+            self.ai_prompt_frame.get_style_context().add_class("focused")
+            return False
+
+        def _prompt_focus_out(_w, _e):
+            self.ai_prompt_frame.get_style_context().remove_class("focused")
+            return False
+
+        self.ai_prompt_view.connect("focus-in-event", _prompt_focus_in)
+        self.ai_prompt_view.connect("focus-out-event", _prompt_focus_out)
+        prompt_scroll.add(self.ai_prompt_view)
+        sel_panel.pack_start(prompt_scroll, False, False, 0)
+
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.ai_run_btn = Gtk.Button(label="Start AI Investigation")
+        self.ai_run_btn = Gtk.Button(label="Investigate with AI")
         self.ai_run_btn.get_style_context().add_class("btn-primary")
         self.ai_run_btn.set_sensitive(False)
         self.ai_run_btn.connect("clicked", lambda _b: self.start_investigation())
@@ -2082,7 +4099,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "API",
-                "Configure your AI provider. Built-in providers use hardcoded official base URLs; custom providers require one. Model is optional and selected from the provider's usable models. Configurations are verified with a live request before saving.",
+                "Configure your AI provider. Built-in providers use hardcoded official base URLs; custom providers require one. Model is optional: fetch the provider's models, type to search and select one, or leave blank to auto-select at request time. Configurations are verified with a live request before saving.",
             ),
             False,
             False,
@@ -2116,6 +4133,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 hint_widget.get_style_context().add_class("meta-text")
                 box.pack_start(hint_widget, False, False, 0)
             panel.pack_start(box, False, False, 0)
+            return box
 
         self.api_provider_combo = Gtk.ComboBoxText()
         self.api_provider_combo.append("", "Select a provider…")
@@ -2127,16 +4145,19 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         add_field("Provider (required)", self.api_provider_combo, self.api_provider_hint)
 
         self.api_custom_provider_entry = Gtk.Entry()
-        self.api_custom_provider_entry.set_placeholder_text("Optional custom provider ID")
+        self.api_custom_provider_entry.set_placeholder_text("Required provider ID, e.g. my-provider")
         self.api_custom_provider_entry.connect(
             "changed", self._on_api_custom_provider_changed
         )
         self.api_custom_provider_hint = Gtk.Label(label="")
-        add_field(
-            "Custom provider ID (optional)",
+        self.api_custom_field_box = add_field(
+            "Custom provider ID",
             self.api_custom_provider_entry,
             self.api_custom_provider_hint,
         )
+        # The custom provider ID field only exists for the Custom selection.
+        self.api_custom_field_box.set_no_show_all(True)
+        self.api_custom_field_box.hide()
 
         self.api_key_entry = Gtk.Entry()
         self.api_key_entry.set_visibility(False)
@@ -2146,10 +4167,22 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         add_field("API key (required)", self.api_key_entry, self.api_key_hint)
 
         model_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.api_models_combo = Gtk.ComboBoxText()
-        self.api_models_combo.set_hexpand(True)
-        self.api_models_combo.append("", "Auto-select first available model at request time")
-        model_row.pack_start(self.api_models_combo, True, True, 0)
+        self.api_model_entry = Gtk.Entry()
+        self.api_model_entry.set_hexpand(True)
+        self.api_model_entry.set_placeholder_text(
+            "Type to search fetched models — leave blank to auto-select at request time"
+        )
+        self.api_model_store = Gtk.ListStore(str)
+        self.api_model_completion = Gtk.EntryCompletion()
+        self.api_model_completion.set_model(self.api_model_store)
+        self.api_model_completion.set_text_column(0)
+        self.api_model_completion.set_minimum_key_length(0)
+        self.api_model_completion.set_inline_completion(True)
+        self.api_model_completion.set_inline_selection(True)
+        self.api_model_completion.set_popup_single_match(True)
+        self.api_model_completion.set_match_func(_model_completion_match, None)
+        self.api_model_entry.set_completion(self.api_model_completion)
+        model_row.pack_start(self.api_model_entry, True, True, 0)
         self.api_fetch_btn = Gtk.Button(label="Fetch models")
         self.api_fetch_btn.get_style_context().add_class("btn-ghost")
         self.api_fetch_btn.connect("clicked", lambda _b: self.fetch_provider_models())
@@ -2208,13 +4241,13 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         )
         self.api_provider_hint.set_text(
             "Choose a provider, or use Custom and enter any provider ID below. "
-            "Anthropic and Gemini use their native APIs; all others use OpenAI-compatible endpoints."
+            "Anthropic and Gemini use their native APIs; all others use the standard Inference API."
         )
         self.api_custom_provider_entry.set_placeholder_text(
-            "Optional — overrides the dropdown, e.g. my-provider"
+            "Enter any provider ID, e.g. my-provider"
         )
         self.api_custom_provider_hint.set_text(
-            "Any provider ID is accepted. Leave blank to use the dropdown selection."
+            "Any provider ID is accepted. This field is only used for Custom / Other providers."
         )
         if key_saved:
             self.api_key_entry.set_placeholder_text("Saved — leave blank to keep the existing key")
@@ -2247,12 +4280,12 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             )
         if not self._api_models_updating:
             self.api_models_hint.set_text(
-                "Fetch models to list every usable model offered by the provider, "
-                "then choose one or leave Auto-select for request-time selection."
+                "Fetch models to load the provider's usable models, then type to search "
+                "and pick one — leave blank to auto-select at request time."
             )
 
     def _populate_api_models(self, models, selected_model="", show_hint=True):
-        if not hasattr(self, "api_models_combo"):
+        if not hasattr(self, "api_model_entry"):
             return
         clean = []
         for item in models or []:
@@ -2264,20 +4297,17 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             clean.append(selected)
         self.api_available_models = clean
         self._api_models_updating = True
-        self.api_models_combo.remove_all()
-        self.api_models_combo.append("", "Auto-select first available model at request time")
+        self.api_model_store.clear()
         for model in clean:
-            self.api_models_combo.append(model, model)
-        if selected and selected in clean:
-            self.api_models_combo.set_active_id(selected)
-        else:
-            self.api_models_combo.set_active(0)
+            self.api_model_store.append([model])
+        self.api_model_entry.set_text(selected)
         self._api_models_updating = False
         if show_hint:
             if clean:
                 self.api_models_hint.set_text(
                     f"{len(clean)} usable model(s) available from this provider. "
-                    "Select one above or leave Auto-select for request-time selection."
+                    "Type in the Model field to search and select one, or leave blank "
+                    "for request-time selection."
                 )
             else:
                 self.api_models_hint.set_text(
@@ -2325,6 +4355,10 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             if provider_id != "custom":
                 self.api_custom_provider_entry.set_text(provider_id)
         self._api_combo_updating = False
+        if provider_id and (provider_id == "custom" or provider_id not in PROVIDER_LABELS):
+            self.api_custom_field_box.show()
+        else:
+            self.api_custom_field_box.hide()
         self._set_api_base_for_provider(
             provider_id, str(cfg.get("base_url") or "")
         )
@@ -2347,6 +4381,11 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self._api_combo_updating = True
             self.api_custom_provider_entry.set_text("")
             self._api_combo_updating = False
+        # The custom provider ID field only appears for the Custom selection.
+        if provider_id == "custom":
+            self.api_custom_field_box.show()
+        else:
+            self.api_custom_field_box.hide()
         # Clear the previous provider's model selection and apply the
         # hardcoded base URL (or clear it for custom providers).
         self._populate_api_models([], show_hint=True)
@@ -2359,6 +4398,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.api_provider_combo.set_active(0)
         self.api_custom_provider_entry.set_text("")
         self._api_combo_updating = False
+        self.api_custom_field_box.hide()
         self.api_key_entry.set_text("")
         self.api_base_entry.set_editable(True)
         self.api_base_entry.set_text("")
@@ -2487,7 +4527,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 self._show_api_error(err or "Failed to fetch provider models")
                 return False
             models = res.get("models") or []
-            selected = self.api_models_combo.get_active_id() or ""
+            selected = self.api_model_entry.get_text().strip()
             self._populate_api_models(
                 models, selected_model=selected, show_hint=False
             )
@@ -2495,7 +4535,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             if models:
                 self._show_api_success(
                     f"Found {len(models)} usable model(s) for {label}. "
-                    "Choose one from the Model dropdown, or leave Auto-select for request-time selection."
+                    "Type in the Model field to search and select one, or leave blank "
+                    "for request-time selection."
                 )
                 self.api_models_hint.set_text(
                     f"{len(models)} usable model(s) returned by {label}."
@@ -2515,7 +4556,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         provider = self._effective_provider_id()
         base_url = self.api_base_entry.get_text().strip()
         api_key = self.api_key_entry.get_text().strip()
-        model = self.api_models_combo.get_active_id() or ""
+        model = self.api_model_entry.get_text().strip()
         if not provider:
             self._show_api_error("Provider is required.")
             return
@@ -2623,6 +4664,11 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.refresh_overview()
         return True
 
+    def _periodic_osinfo_refresh(self):
+        if self.current_section == "osinfo" and self.get_visible():
+            self.refresh_osinfo()
+        return True
+
     def _set_autostart_ui(self, enabled):
         self.autostart_enabled = bool(enabled)
         self.autostart_btn.set_label(
@@ -2679,6 +4725,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.autostart_btn.set_sensitive(False)
 
     def refresh_overview(self):
+        self._render_overview_system_info(collect_overview_system_info())
         status, err = ipc_call("daemon.status", None, timeout=4)
         if err or not isinstance(status, dict):
             self._set_daemon_status_ui(False, err=err)
@@ -2979,24 +5026,76 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _toggle_incident_short_logs(self, inc, detail, container):
+        inc_id = str(inc.get("id") or "")
+        if not inc_id:
+            return
+        if inc_id in self.shortened_incident_logs:
+            self.shortened_incident_logs.discard(inc_id)
+        else:
+            self.shortened_incident_logs.add(inc_id)
+        self._clear_box(container)
+        self._render_incident_full_details(inc, detail, container)
+        container.show_all()
+
     def _render_incident_full_details(self, inc, detail, container):
+        inc_id = str(inc.get("id") or "")
         events = [
             ev
             for ev in (detail.get("events") or [])
             if not is_noise_message(ev.get("original_message") or ev.get("message") or "")
         ]
         diagnoses = detail.get("diagnoses") or []
+        shortened = bool(inc_id) and inc_id in self.shortened_incident_logs
+        has_big_log = any(
+            is_big_log(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ev.get("message")
+                or ""
+            )
+            for ev in events
+        )
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         panel.get_style_context().add_class("timeline-panel")
 
+        header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hdr = Gtk.Label(
             label=f"COMPLETE ERROR DETAILS  ·  {len(events)} event(s)"
             + (f"  ·  {len(diagnoses)} diagnosis(es)" if diagnoses else "")
         )
         hdr.set_halign(Gtk.Align.START)
         hdr.get_style_context().add_class("block-label")
-        panel.pack_start(hdr, False, False, 0)
+        header_row.pack_start(hdr, True, True, 0)
+        if has_big_log and inc_id:
+            toggle_btn = Gtk.Button(
+                label="Show full logs" if shortened else "Show relevant only"
+            )
+            toggle_btn.get_style_context().add_class("btn-small")
+            toggle_btn.set_tooltip_text(
+                "Toggle big logs between the full details and a shortened "
+                "view containing only relevant lines"
+            )
+            toggle_btn.connect(
+                "clicked",
+                lambda _b, incident=inc, info=detail, box=container: (
+                    self._toggle_incident_short_logs(incident, info, box), None
+                )[1],
+            )
+            set_pointer_cursor(toggle_btn)
+            header_row.pack_end(toggle_btn, False, False, 0)
+        panel.pack_start(header_row, False, False, 0)
+
+        if shortened and has_big_log:
+            note = Gtk.Label(
+                label="Shortened view: big logs show a 5–7 line relevant excerpt; small logs are unchanged."
+            )
+            note.set_halign(Gtk.Align.START)
+            note.set_xalign(0.0)
+            note.set_line_wrap(True)
+            note.get_style_context().add_class("meta-text")
+            panel.pack_start(note, False, False, 0)
 
         if not events:
             empty = Gtk.Label(label="No event payloads returned for this incident.")
@@ -3028,9 +5127,18 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 meta.pack_start(origin_lbl, False, False, 0)
             row.pack_start(meta, False, False, 0)
 
-            msg = Gtk.Label(
-                label=str(ev.get("original_message") or ev.get("normalized_message") or ev.get("message") or "")
+            full_message = str(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ev.get("message")
+                or ""
             )
+            display_message = (
+                brief_log_message(full_message)
+                if shortened and is_big_log(full_message)
+                else full_message
+            )
+            msg = Gtk.Label(label=display_message)
             msg.set_halign(Gtk.Align.START)
             msg.set_xalign(0.0)
             msg.set_line_wrap(True)
@@ -3095,25 +5203,80 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _toggle_timeline_short_logs(self, inc, detail, container):
+        inc_id = str(inc.get("id") or "")
+        if not inc_id:
+            return
+        if inc_id in self.expanded_timeline_logs:
+            self.expanded_timeline_logs.discard(inc_id)
+        else:
+            self.expanded_timeline_logs.add(inc_id)
+        self._clear_box(container)
+        self._render_timeline_widget(inc, detail, container)
+        container.show_all()
+
     def _render_timeline_widget(self, inc, detail, container):
         sev = normalize_severity(inc.get("severity"))
+        inc_id = str(inc.get("id") or "")
         events = [
             ev
             for ev in (detail.get("events") or [])
             if not is_noise_message(ev.get("original_message") or ev.get("message") or "")
         ]
         diagnoses = detail.get("diagnoses") or []
+        has_big_log = any(
+            is_big_log(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ev.get("message")
+                or ""
+            )
+            for ev in events
+        )
+        # In the AI Investigation timeline, big logs show relevant lines by
+        # default; users can expand to the complete log with the toggle.
+        expanded = bool(inc_id) and inc_id in self.expanded_timeline_logs
+        shortened = has_big_log and not expanded
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         panel.get_style_context().add_class("timeline-panel")
 
+        header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hdr = Gtk.Label(
             label=f"INCIDENT TIMELINE  ·  {len(events)} recorded event(s)"
             + (f"  ·  {len(diagnoses)} diagnosis(es)" if diagnoses else "")
         )
         hdr.set_halign(Gtk.Align.START)
         hdr.get_style_context().add_class("block-label")
-        panel.pack_start(hdr, False, False, 0)
+        header_row.pack_start(hdr, True, True, 0)
+        if has_big_log and inc_id:
+            toggle_btn = Gtk.Button(
+                label="Show full logs" if shortened else "Show relevant only"
+            )
+            toggle_btn.get_style_context().add_class("btn-small")
+            toggle_btn.set_tooltip_text(
+                "Toggle big logs between the full details and a shortened "
+                "view containing only relevant lines"
+            )
+            toggle_btn.connect(
+                "clicked",
+                lambda _b, incident=inc, info=detail, box=container: (
+                    self._toggle_timeline_short_logs(incident, info, box), None
+                )[1],
+            )
+            set_pointer_cursor(toggle_btn)
+            header_row.pack_end(toggle_btn, False, False, 0)
+        panel.pack_start(header_row, False, False, 0)
+
+        if shortened and has_big_log:
+            note = Gtk.Label(
+                label="Relevant logs shown by default for big logs; small logs are unchanged. Click Show full logs to expand."
+            )
+            note.set_halign(Gtk.Align.START)
+            note.set_xalign(0.0)
+            note.set_line_wrap(True)
+            note.get_style_context().add_class("meta-text")
+            panel.pack_start(note, False, False, 0)
 
         # Build unified chronological entries
         entries = []
@@ -3180,6 +5343,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         # Show up to 25 entries in chronological order
         display_entries = entries[:25]
         for idx, (ev_dt, _kind, e_sev, ts, subtitle, body, is_ai) in enumerate(display_entries):
+            if _kind == "event" and shortened and is_big_log(body):
+                body = brief_log_message(body)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
 
             rail_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -3234,29 +5399,42 @@ class DevTraceWindow(Gtk.ApplicationWindow):
     # Log Explorer loading
     # ------------------------------------------------------------------
 
-    def load_logs(self):
-        query = self.log_search.get_text().strip()
-        params = {"query": query, "limit": 200} if query else {"limit": 200}
-        result, err = ipc_call("events.search", params, timeout=6)
+    def _update_log_shorten_button(self, has_big_log):
+        if has_big_log:
+            self.log_shorten_btn.set_no_show_all(False)
+            self.log_shorten_btn.set_label(
+                "Show full logs" if self.logs_shorten_big else "Show relevant only"
+            )
+            self.log_shorten_btn.show_all()
+        else:
+            self.logs_shorten_big = False
+            self.log_shorten_btn.hide()
+
+    def _toggle_logs_shorten(self):
+        self.logs_shorten_big = not self.logs_shorten_big
+        has_big_log = any(
+            is_big_log(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ev.get("message")
+                or ""
+            )
+            for ev in self._log_events
+        )
+        self._update_log_shorten_button(has_big_log)
+        self._render_log_rows()
+
+    def _render_log_rows(self):
+        events = self._log_events
         self._clear_box(self.log_list_box)
-
-        if err:
-            self.log_list_box.pack_start(self._make_error_note(err), False, False, 0)
-            self.log_count_label.set_text("Failed to load logs")
-            return
-
-        raw = result if isinstance(result, list) else (result or {}).get("events", [])
-        events = [
-            ev
-            for ev in raw
-            if not is_noise_message(ev.get("original_message") or ev.get("message") or "")
-        ]
-        self.log_count_label.set_text(f"{len(events)} event(s)")
+        suffix = " · relevant only for big logs" if self.logs_shorten_big else ""
+        self.log_count_label.set_text(f"{len(events)} event(s){suffix}")
 
         if not events:
             self.log_list_box.pack_start(
                 self._make_empty("No matching events collected yet."), False, False, 0
             )
+            self.log_list_box.show_all()
             return
 
         for ev in events:
@@ -3277,9 +5455,15 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             sev_lbl.get_style_context().add_class(sev)
             row.pack_start(sev_lbl, False, False, 0)
 
-            msg = Gtk.Label(
-                label=str(ev.get("original_message") or ev.get("normalized_message") or "")
+            full_message = str(
+                ev.get("original_message") or ev.get("normalized_message") or ""
             )
+            display_message = (
+                brief_log_message(full_message)
+                if self.logs_shorten_big and is_big_log(full_message)
+                else full_message
+            )
+            msg = Gtk.Label(label=display_message)
             msg.set_halign(Gtk.Align.START)
             msg.set_xalign(0.0)
             msg.set_line_wrap(True)
@@ -3290,6 +5474,41 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.log_list_box.pack_start(row, False, False, 0)
 
         self.log_list_box.show_all()
+
+    def load_logs(self):
+        query = self.log_search.get_text().strip()
+        params = {"query": query, "limit": 200} if query else {"limit": 200}
+        result, err = ipc_call("events.search", params, timeout=6)
+        self._clear_box(self.log_list_box)
+
+        if err:
+            self._log_events = []
+            self._update_log_shorten_button(False)
+            self.log_list_box.pack_start(self._make_error_note(err), False, False, 0)
+            self.log_list_box.show_all()
+            self.log_count_label.set_text("Failed to load logs")
+            return
+
+        raw = result if isinstance(result, list) else (result or {}).get("events", [])
+        events = [
+            ev
+            for ev in raw
+            if not is_noise_message(ev.get("original_message") or ev.get("message") or "")
+        ]
+        self._log_events = events
+        has_big_log = any(
+            is_big_log(
+                ev.get("original_message")
+                or ev.get("normalized_message")
+                or ev.get("message")
+                or ""
+            )
+            for ev in events
+        )
+        if not has_big_log:
+            self.logs_shorten_big = False
+        self._update_log_shorten_button(has_big_log)
+        self._render_log_rows()
 
     # ------------------------------------------------------------------
     # AI Investigation selection & workflow
@@ -3312,63 +5531,63 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         return out
 
     def _refresh_ai_picker(self):
-        if not hasattr(self, "ai_combo"):
+        if not hasattr(self, "ai_search"):
             return
-        filtered = self._filtered_ai_incidents()
+        query = self.ai_search.get_text().strip()
 
-        self._combo_updating = True
-        self.ai_combo.remove_all()
-        self.ai_combo.append("", "Select an incident…")
-        active_id = ""
-        for inc in filtered:
-            iid = str(inc.get("id") or "")
-            sev = normalize_severity(inc.get("severity")).upper()
-            title = str(inc.get("title") or "Unknown")
-            short_title = title if len(title) <= 85 else title[:82] + "…"
-            self.ai_combo.append(iid, f"[{sev}] {short_title}")
-            if self.selected_incident_id and iid == self.selected_incident_id:
-                active_id = iid
-        self.ai_combo.set_active_id(active_id if active_id else "")
-        self._combo_updating = False
-
-        # Rebuild clickable color-coded picker cards
+        # Compact picker: matching incidents are shown only while searching.
         self._clear_box(self.ai_picker_list)
+        if not query:
+            self.ai_results_scroll.hide()
+            return
+
+        filtered = self._filtered_ai_incidents()
         if not filtered:
             self.ai_picker_list.pack_start(
                 self._make_empty("No incidents match your search."), False, False, 0
             )
-            return
-        for inc in filtered:
-            card = self._make_incident_card(
-                inc,
-                compact=True,
-                allow_timeline=False,
-                on_click=lambda i: self.select_incident(i, switch_tab=False),
-            )
-            self.ai_picker_list.pack_start(card, False, False, 0)
+        else:
+            for inc in filtered:
+                card = self._make_incident_card(
+                    inc,
+                    compact=True,
+                    allow_timeline=False,
+                    on_click=lambda i: self.select_incident(i, switch_tab=False),
+                )
+                self.ai_picker_list.pack_start(card, False, False, 0)
         self.ai_picker_list.show_all()
+        self.ai_results_scroll.show()
+
+    def _get_ai_prompt(self):
+        if not hasattr(self, "ai_prompt_view"):
+            return ""
+        buf = self.ai_prompt_view.get_buffer()
+        start, end = buf.get_bounds()
+        return buf.get_text(start, end, False).strip()
+
+    def _set_ai_prompt(self, text):
+        if hasattr(self, "ai_prompt_view"):
+            self.ai_prompt_view.get_buffer().set_text(str(text or ""))
 
     def _clear_ai_search(self):
         self.ai_search.set_text("")
         self.selected_incident_id = None
+        self.selected_kernel_event = None
         self.one_line_fix_text = ""
+        self._set_ai_prompt("")
         self._clear_box(self.ai_error_box)
         self._clear_box(self.ai_result_body)
         self.ai_result_panel.hide()
+        self.ai_run_btn.set_label("Investigate with AI")
+        if hasattr(self, "ai_status_label"):
+            self.ai_status_label.set_text("")
         self._refresh_ai_picker()
         self._render_ai_selected()
-
-    def _on_ai_combo_changed(self, combo):
-        if self._combo_updating:
-            return
-        iid = combo.get_active_id()
-        if not iid:
-            return
-        self.select_incident(iid, switch_tab=False)
 
     def select_incident(self, incident_id, switch_tab=False):
         if not incident_id:
             return
+        self.selected_kernel_event = None
         self.selected_incident_id = str(incident_id)
         if switch_tab:
             self._switch_section("ai")
@@ -3377,6 +5596,34 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self._render_ai_selected()
         if self.current_section == "incidents":
             self.render_incidents()
+        if switch_tab and hasattr(self, "ai_prompt_view"):
+            self.ai_prompt_view.grab_focus()
+
+    def select_kernel_event(self, event_id, switch_tab=False):
+        if not event_id:
+            return
+        eid = str(event_id)
+        ev = None
+        for item in self.kernel_events:
+            if str(item.get("id") or "") == eid:
+                ev = item
+                break
+        if ev is None:
+            result, err = ipc_call("kernel.list", {"limit": 500}, timeout=4)
+            if not err and isinstance(result, list):
+                for item in result:
+                    if str(item.get("id") or "") == eid:
+                        ev = item
+                        break
+        self.selected_incident_id = None
+        self.selected_kernel_event = ev if isinstance(ev, dict) else {"id": eid}
+        if switch_tab:
+            self._switch_section("ai")
+        else:
+            self._refresh_ai_picker()
+            self._render_ai_selected()
+        if switch_tab and hasattr(self, "ai_prompt_view"):
+            self.ai_prompt_view.grab_focus()
 
     def _find_incident(self, incident_id):
         for inc in self.incidents:
@@ -3384,16 +5631,122 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 return inc
         return None
 
+    def _ai_log_mode_key(self):
+        if self.selected_incident_id:
+            return f"incident:{self.selected_incident_id}"
+        if self.selected_kernel_event:
+            event_id = str(self.selected_kernel_event.get("id") or "")
+            if event_id:
+                return f"kernel:{event_id}"
+        return None
+
+    def _ai_send_full_logs(self):
+        key = self._ai_log_mode_key()
+        return bool(key and key in self.ai_full_log_keys)
+
+    def _toggle_ai_log_mode(self):
+        key = self._ai_log_mode_key()
+        if not key:
+            return
+        if key in self.ai_full_log_keys:
+            self.ai_full_log_keys.discard(key)
+        else:
+            self.ai_full_log_keys.add(key)
+        self._render_ai_selected()
+
+    def _make_ai_log_mode_row(self):
+        key = self._ai_log_mode_key()
+        if not key:
+            return None
+        send_full = key in self.ai_full_log_keys
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+
+        mode_lbl = Gtk.Label(
+            label=(
+                "Logs to AI: Full logs"
+                if send_full
+                else "Logs to AI: Condensed logs (default)"
+            )
+        )
+        mode_lbl.set_halign(Gtk.Align.START)
+        mode_lbl.set_xalign(0.0)
+        mode_lbl.set_line_wrap(True)
+        mode_lbl.get_style_context().add_class("meta-text")
+        row.pack_start(mode_lbl, True, True, 0)
+
+        toggle_btn = Gtk.Button(
+            label="Send condensed logs" if send_full else "Send full logs"
+        )
+        toggle_btn.get_style_context().add_class("btn-small")
+        toggle_btn.set_tooltip_text(
+            "Toggle whether the next AI investigation for this item sends "
+            "condensed 5–7 line logs or the complete full logs"
+        )
+        toggle_btn.set_sensitive(not self._investigating)
+        toggle_btn.connect("clicked", lambda _b: self._toggle_ai_log_mode())
+        set_pointer_cursor(toggle_btn)
+        row.pack_end(toggle_btn, False, False, 0)
+        return row
+
     def _render_ai_selected(self):
         self._clear_box(self.ai_selected_box)
+
+        if self.selected_kernel_event:
+            ev = self.selected_kernel_event
+            sev = normalize_severity(ev.get("priority"))
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            card.get_style_context().add_class("incident-card")
+            card.get_style_context().add_class(sev)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            title = Gtk.Label(
+                label=str(
+                    ev.get("original_message")
+                    or ev.get("normalized_message")
+                    or "Kernel event"
+                )
+            )
+            title.set_halign(Gtk.Align.START)
+            title.set_xalign(0.0)
+            title.set_line_wrap(True)
+            title.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            title.set_selectable(True)
+            title.get_style_context().add_class("mono-text")
+            top.pack_start(title, True, True, 0)
+            top.pack_end(self._make_badge(sev, sev), False, False, 0)
+            card.pack_start(top, False, False, 0)
+
+            meta = Gtk.Label(
+                label=f"Kernel event  ·  {format_time(ev.get('timestamp'))}  ·  "
+                f"{ev.get('source') or 'KernelJournal'}"
+            )
+            meta.set_halign(Gtk.Align.START)
+            meta.set_xalign(0.0)
+            meta.set_line_wrap(True)
+            meta.get_style_context().add_class("meta-text")
+            card.pack_start(meta, False, False, 0)
+
+            log_mode_row = self._make_ai_log_mode_row()
+            if log_mode_row is not None:
+                card.pack_start(log_mode_row, False, False, 0)
+
+            self.ai_selected_box.pack_start(card, False, False, 0)
+            self.ai_selected_box.show_all()
+            self.ai_run_btn.set_sensitive(not self._investigating)
+            return
+
         inc = self._find_incident(self.selected_incident_id) if self.selected_incident_id else None
         if not inc:
             self.ai_selected_box.pack_start(
-                self._make_empty("Select an incident from the search list above, the dropdown, or the Incidents tab."),
+                self._make_empty(
+                    "Select an incident from the search list above, the dropdown, "
+                    "the Incidents tab, or investigate a kernel error from the Kernel tab."
+                ),
                 False,
                 False,
                 0,
             )
+            self.ai_selected_box.show_all()
             self.ai_run_btn.set_sensitive(False)
             return
 
@@ -3423,6 +5776,10 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         meta.get_style_context().add_class("meta-text")
         card.pack_start(meta, False, False, 0)
 
+        log_mode_row = self._make_ai_log_mode_row()
+        if log_mode_row is not None:
+            card.pack_start(log_mode_row, False, False, 0)
+
         self.ai_selected_box.pack_start(card, False, False, 0)
 
         # Inline timeline for the selected incident
@@ -3434,11 +5791,27 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_run_btn.set_sensitive(not self._investigating)
 
     def start_investigation(self):
-        if self._investigating or not self.selected_incident_id:
+        if self._investigating:
+            return
+        if self.selected_incident_id:
+            inc_id = self.selected_incident_id
+            target_params = {"incident_id": inc_id}
+            inc = self._find_incident(inc_id)
+        elif self.selected_kernel_event:
+            inc_id = None
+            inc = None
+            event_id = str(self.selected_kernel_event.get("id") or "")
+            if not event_id:
+                return
+            target_params = {"event_id": event_id}
+        else:
             return
 
-        inc_id = self.selected_incident_id
-        inc = self._find_incident(inc_id)
+        prompt = self._get_ai_prompt()
+        if prompt:
+            target_params["prompt"] = prompt
+        target_params["full_logs"] = self._ai_send_full_logs()
+
         self._clear_box(self.ai_error_box)
         self.ai_result_panel.hide()
         self._investigating = True
@@ -3447,23 +5820,27 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_status_label.set_text("Redacting context locally and querying AI…")
 
         def _worker():
-            res, err = ipc_call("diagnosis.start", {"incident_id": inc_id}, timeout=90)
+            res, err = ipc_call("diagnosis.start", target_params, timeout=90)
             GLib.idle_add(_done, res, err)
 
         def _done(res, err):
             self._investigating = False
-            self.ai_run_btn.set_label("Start AI Investigation")
-            self.ai_run_btn.set_sensitive(bool(self.selected_incident_id))
+            self.ai_run_btn.set_label("Investigate with AI")
+            self.ai_run_btn.set_sensitive(
+                bool(self.selected_incident_id or self.selected_kernel_event)
+            )
             self.ai_status_label.set_text("")
 
             if err:
                 self.ai_error_box.pack_start(self._make_error_note(err), False, False, 0)
+                self.ai_error_box.show_all()
                 return False
 
             if not isinstance(res, dict):
                 self.ai_error_box.pack_start(
                     self._make_error_note("Unexpected response from daemon."), False, False, 0
                 )
+                self.ai_error_box.show_all()
                 return False
 
             # Record in session history and invalidate cached timeline for this incident
@@ -3471,15 +5848,16 @@ class DevTraceWindow(Gtk.ApplicationWindow):
                 "id": res.get("id") or str(uuid_mod.uuid4()),
                 "at": res.get("at") or datetime.now(timezone.utc).isoformat(),
                 "incident": res.get("incident") or {
-                    "id": inc_id,
-                    "title": inc.get("title") if inc else "Unknown",
-                    "severity": inc.get("severity") if inc else "information",
+                    "id": inc_id or (self.selected_kernel_event or {}).get("id", ""),
+                    "title": inc.get("title") if inc else "Kernel event",
+                    "severity": inc.get("severity") if inc else "error",
                     "status": inc.get("status") if inc else "open",
                 },
                 "diagnosis": res.get("diagnosis") or {},
             }
             self.session_history.insert(0, entry)
-            self.incident_details_cache.pop(inc_id, None)
+            if inc_id:
+                self.incident_details_cache.pop(inc_id, None)
             self._render_diagnosis(entry["diagnosis"])
             self._render_ai_selected()
             return False

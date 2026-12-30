@@ -190,7 +190,19 @@ impl IpcHandler for DaemonIpcHandler {
                         let event_id = parse_uuid_param(&req.params, "event_id")?;
                         incident_id_for_event(&db, event_id).await?
                     };
-                    run_diagnosis(&db, incident_id).await
+                    let prompt = req
+                        .params
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let full_logs = req
+                        .params
+                        .get("full_logs")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    run_diagnosis(&db, incident_id, prompt, full_logs).await
                 }
 
                 "history.list" => {
@@ -286,6 +298,12 @@ async fn daemon_status_json(
         "critical": critical,
         "error": error,
         "warning": warning,
+        "capabilities": {
+            "ai_log_briefing": true,
+            "ai_full_logs_toggle": true,
+            "ai_condensed_log_token_limit": devtrace_ai::CONDENSED_LOG_TOKEN_LIMIT,
+            "ai_prompt_token_limit": devtrace_ai::PROMPT_TOKEN_LIMIT,
+        },
     }))
 }
 
@@ -528,7 +546,12 @@ async fn list_provider_models(
 /// Investigate an incident using the configured AI provider: load the
 /// incident and its events, build a redacted context, and ask the provider
 /// for a structured diagnosis.
-async fn run_diagnosis(db: &Database, incident_id: Uuid) -> Result<serde_json::Value> {
+async fn run_diagnosis(
+    db: &Database,
+    incident_id: Uuid,
+    user_prompt: Option<String>,
+    full_logs: bool,
+) -> Result<serde_json::Value> {
     let incident = db
         .get_incident(incident_id)
         .await?
@@ -538,7 +561,13 @@ async fn run_diagnosis(db: &Database, incident_id: Uuid) -> Result<serde_json::V
     let os_metadata =
         std::fs::read_to_string(devtrace_common::constants::OS_RELEASE_PATH).unwrap_or_default();
 
-    let request = devtrace_ai::build_request(&incident, &events, os_metadata);
+    let request = devtrace_ai::build_request_with_options(
+        &incident,
+        &events,
+        os_metadata,
+        user_prompt,
+        full_logs,
+    );
 
     let mut config = load_api_config(db).await?.ok_or_else(|| {
         DevTraceError::Ai(
