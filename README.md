@@ -2,6 +2,8 @@
 
 **Native Linux diagnostics with AI-powered investigations.**
 
+![Version](https://img.shields.io/badge/version-v1.0.0-bb86fc)
+
 ![Rust](https://img.shields.io/badge/built%20with-Rust-dea584)
 ![GTK3](https://img.shields.io/badge/UI-GTK3-7e57c2)
 ![SQLite](https://img.shields.io/badge/storage-SQLite-003B57)

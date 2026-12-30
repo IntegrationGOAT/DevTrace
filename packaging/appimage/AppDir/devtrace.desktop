@@ -1,6 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=DevTrace
+Version=1.0
+X-AppVersion=1.0.0
 GenericName=Linux Diagnostics Daemon
 Comment=Monitors system events, detects errors, groups incidents, and investigates with AI
 Exec=AppRun

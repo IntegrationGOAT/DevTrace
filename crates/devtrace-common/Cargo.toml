@@ -1,7 +1,7 @@
 [package]
 name = "devtrace-common"
 description = "Shared models, error types, and configuration for DevTrace"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [dependencies]

@@ -30,6 +30,7 @@ gi.require_version("Gio", "2.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
+APP_VERSION = "1.0.0"
 PROTOCOL_VERSION = 1
 
 # DevTrace dark palette
@@ -1944,19 +1945,57 @@ CSS = b"""
 }
 
 window,
-.app-root,
+.app-root {
+    background-color: #18182c;
+    background-image: linear-gradient(140deg, #201e3d 0%, #17172b 48%, #1e1935 100%);
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+
 .main-scroll,
 .main-area,
-.main-stack {
-    background-color: #12121f;
+.main-stack,
+.main-scroll viewport,
+scrolledwindow,
+scrolledwindow viewport,
+viewport,
+list,
+listbox,
+row,
+separator {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+decoration {
+    border: none;
+    border-radius: 14px 14px 0 0;
+    box-shadow: none;
+}
+
+button {
+    border-radius: 11px;
+}
+
+entry,
+spinbutton,
+textview,
+combobox button.combo,
+popover,
+tooltip {
+    border-radius: 12px;
 }
 
 headerbar {
-    background-color: #1a1a2b;
-    background-image: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    background-color: #1f1e38;
+    background-image: linear-gradient(90deg, #242244 0%, #1c1c34 100%);
+    border: none;
+    border-radius: 0;
     box-shadow: none;
-    min-height: 40px;
+    min-height: 44px;
 }
 
 headerbar .title {
@@ -1972,12 +2011,12 @@ headerbar .subtitle {
 
 headerbar button.sidebar-toggle {
     background-image: none;
-    background-color: rgba(255, 255, 255, 0.05);
+    background-color: rgba(255, 255, 255, 0.06);
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
     box-shadow: none;
-    padding: 4px 10px;
+    padding: 5px 12px;
     margin-right: 4px;
     font-size: 12px;
 }
@@ -1989,8 +2028,10 @@ headerbar button.sidebar-toggle:hover {
 
 /* Sidebar */
 .sidebar {
-    background-color: #1e1e2f;
-    border-right: 1px solid rgba(255, 255, 255, 0.09);
+    background-color: #1c1c32;
+    background-image: linear-gradient(180deg, #262345 0%, #1a192f 100%);
+    border: none;
+    border-radius: 0;
     padding: 24px 16px;
 }
 
@@ -2013,7 +2054,7 @@ headerbar button.sidebar-toggle:hover {
     background-image: none;
     color: #e6e6ef;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 10px 14px;
     margin-top: 4px;
     font-size: 13px;
@@ -2039,9 +2080,11 @@ headerbar button.sidebar-toggle:hover {
 
 .sidebar-footer {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.40);
-    padding-top: 12px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    color: rgba(255, 255, 255, 0.42);
+    padding: 9px 12px;
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 10px;
 }
 
 /* Headings */
@@ -2121,23 +2164,27 @@ headerbar button.sidebar-toggle:hover {
 
 /* Panels */
 .panel {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
+    background-color: #22223a;
+    background-image: linear-gradient(145deg, rgba(42, 40, 74, 0.92) 0%, rgba(31, 31, 54, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 18px;
     padding: 18px 20px;
+    box-shadow: 0 6px 20px rgba(8, 8, 20, 0.18);
 }
 
 .log-panel {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
-    padding: 8px;
+    background-color: #22223a;
+    background-image: linear-gradient(145deg, rgba(42, 40, 74, 0.90) 0%, rgba(31, 31, 54, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 18px;
+    padding: 10px;
+    box-shadow: 0 6px 20px rgba(8, 8, 20, 0.18);
 }
 
 .empty-box {
-    background-color: rgba(30, 30, 47, 0.55);
-    border: 1px dashed rgba(255, 255, 255, 0.16);
-    border-radius: 10px;
+    background-color: rgba(40, 40, 68, 0.60);
+    border: 1px dashed rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
     padding: 28px 18px;
     color: rgba(255, 255, 255, 0.50);
     font-size: 13px;
@@ -2145,8 +2192,8 @@ headerbar button.sidebar-toggle:hover {
 
 .error-note {
     background-color: rgba(207, 102, 121, 0.14);
-    border: 1px solid rgba(207, 102, 121, 0.48);
-    border-radius: 8px;
+    border: 1px solid rgba(207, 102, 121, 0.34);
+    border-radius: 14px;
     padding: 12px 16px;
     color: #f4bcc6;
     font-size: 12px;
@@ -2154,8 +2201,8 @@ headerbar button.sidebar-toggle:hover {
 
 .success-note {
     background-color: rgba(163, 230, 53, 0.10);
-    border: 1px solid rgba(163, 230, 53, 0.40);
-    border-radius: 8px;
+    border: 1px solid rgba(163, 230, 53, 0.30);
+    border-radius: 14px;
     padding: 12px 16px;
     color: #a3e635;
     font-size: 12px;
@@ -2163,45 +2210,37 @@ headerbar button.sidebar-toggle:hover {
 
 /* Stat cards */
 .stat-card {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 10px;
+    background-color: #22223a;
+    background-image: linear-gradient(145deg, rgba(44, 42, 76, 0.90) 0%, rgba(31, 31, 54, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 16px;
     padding: 16px 18px;
+    box-shadow: 0 5px 16px rgba(8, 8, 20, 0.16);
 }
 
 .stat-card.critical {
-    border-left: 4px solid #cf6679;
-    background-color: rgba(207, 102, 121, 0.08);
+    background-color: rgba(207, 102, 121, 0.09);
     border-color: rgba(207, 102, 121, 0.30);
-    border-left-color: #cf6679;
 }
 
 .stat-card.error {
-    border-left: 4px solid #eab308;
-    background-color: rgba(234, 179, 8, 0.07);
+    background-color: rgba(234, 179, 8, 0.08);
     border-color: rgba(234, 179, 8, 0.28);
-    border-left-color: #eab308;
 }
 
 .stat-card.warning {
-    border-left: 4px solid #7e57c2;
-    background-color: rgba(126, 87, 194, 0.09);
+    background-color: rgba(126, 87, 194, 0.10);
     border-color: rgba(126, 87, 194, 0.32);
-    border-left-color: #7e57c2;
 }
 
 .stat-card.info {
-    border-left: 4px solid #bb86fc;
-    background-color: rgba(187, 134, 252, 0.08);
+    background-color: rgba(187, 134, 252, 0.09);
     border-color: rgba(187, 134, 252, 0.30);
-    border-left-color: #bb86fc;
 }
 
 .stat-card.kernel {
-    border-left: 4px solid #f97316;
-    background-color: rgba(249, 115, 22, 0.08);
+    background-color: rgba(249, 115, 22, 0.09);
     border-color: rgba(249, 115, 22, 0.30);
-    border-left-color: #f97316;
 }
 
 .stat-label {
@@ -2231,7 +2270,7 @@ headerbar button.sidebar-toggle:hover {
     background-image: none;
     color: #16121f;
     border: 1px solid #bb86fc;
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 8px 18px;
     font-weight: 700;
     font-size: 13px;
@@ -2253,11 +2292,11 @@ headerbar button.sidebar-toggle:hover {
 }
 
 .btn-ghost {
-    background-color: #1e1e2f;
+    background-color: #24243d;
     background-image: none;
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
     padding: 7px 14px;
     font-size: 12px;
     font-weight: 600;
@@ -2278,8 +2317,8 @@ headerbar button.sidebar-toggle:hover {
     background-color: rgba(255, 255, 255, 0.06);
     background-image: none;
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
     padding: 4px 10px;
     font-size: 11px;
     font-weight: 600;
@@ -2297,11 +2336,11 @@ headerbar button.sidebar-toggle:hover {
 }
 
 .refresh-btn {
-    background-color: #1e1e2f;
+    background-color: #24243d;
     background-image: none;
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
     padding: 4px 10px;
     min-width: 30px;
     min-height: 28px;
@@ -2321,7 +2360,7 @@ headerbar button.sidebar-toggle:hover {
     background-image: none;
     color: #16121f;
     border: none;
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 4px 12px;
     font-size: 11px;
     font-weight: 700;
@@ -2343,11 +2382,11 @@ headerbar button.sidebar-toggle:hover {
 
 /* Inputs and ComboBoxes */
 entry {
-    background-color: #181828;
+    background-color: #1c1c33;
     background-image: none;
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 11px;
     padding: 7px 12px;
     font-size: 13px;
     caret-color: #bb86fc;
@@ -2359,11 +2398,11 @@ entry:focus {
 }
 
 combobox button.combo {
-    background-color: #181828;
+    background-color: #1c1c33;
     background-image: none;
     color: #e6e6ef;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 11px;
     padding: 6px 10px;
     box-shadow: none;
 }
@@ -2378,13 +2417,16 @@ combobox cellview {
 
 menu,
 .popup {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background-color: #22223a;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    padding: 4px;
 }
 
 menuitem {
     color: #e6e6ef;
     padding: 6px 10px;
+    border-radius: 9px;
 }
 
 menuitem:hover {
@@ -2393,48 +2435,40 @@ menuitem:hover {
 
 /* Color-coded incident boxes */
 .incident-card {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-left-width: 5px;
-    border-left-style: solid;
-    border-radius: 10px;
+    background-color: #23233b;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
     padding: 14px 16px;
 }
 
 .incident-card.critical {
     background-color: rgba(207, 102, 121, 0.13);
-    border-color: rgba(207, 102, 121, 0.45);
-    border-left-color: #cf6679;
+    border-color: rgba(207, 102, 121, 0.38);
 }
 
 .incident-card.error {
     background-color: rgba(234, 179, 8, 0.10);
-    border-color: rgba(234, 179, 8, 0.42);
-    border-left-color: #eab308;
+    border-color: rgba(234, 179, 8, 0.36);
 }
 
 .incident-card.warning {
     background-color: rgba(126, 87, 194, 0.13);
-    border-color: rgba(126, 87, 194, 0.48);
-    border-left-color: #7e57c2;
+    border-color: rgba(126, 87, 194, 0.40);
 }
 
 .incident-card.information {
     background-color: rgba(187, 134, 252, 0.10);
-    border-color: rgba(187, 134, 252, 0.40);
-    border-left-color: #bb86fc;
+    border-color: rgba(187, 134, 252, 0.34);
 }
 
 .incident-card.debug {
     background-color: rgba(100, 116, 139, 0.12);
-    border-color: rgba(100, 116, 139, 0.40);
-    border-left-color: #64748b;
+    border-color: rgba(100, 116, 139, 0.34);
 }
 
 .incident-card.selected {
     border-color: #bb86fc;
     border-width: 2px;
-    border-left-width: 6px;
 }
 
 .incident-card.compact {
@@ -2448,17 +2482,17 @@ menuitem:hover {
 }
 
 .timeline-pill {
-    background-color: rgba(18, 18, 31, 0.65);
+    background-color: rgba(255, 255, 255, 0.055);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 6px;
-    padding: 5px 10px;
+    border-radius: 999px;
+    padding: 5px 11px;
 }
 
 /* Timeline view */
 .timeline-panel {
-    background-color: rgba(18, 18, 31, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 8px;
+    background-color: rgba(28, 28, 50, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
     padding: 12px 14px;
     margin-top: 8px;
 }
@@ -2486,10 +2520,10 @@ menuitem:hover {
 .timeline-dot.ai { color: #a3e635; }
 
 .timeline-entry {
-    background-color: rgba(30, 30, 47, 0.65);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 6px;
-    padding: 7px 10px;
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.055);
+    border-radius: 12px;
+    padding: 8px 11px;
 }
 
 .timeline-entry.ai {
@@ -2499,8 +2533,8 @@ menuitem:hover {
 
 /* Severity & status badges */
 .badge {
-    border-radius: 4px;
-    padding: 2px 8px;
+    border-radius: 999px;
+    padding: 2px 9px;
     font-size: 10px;
     font-weight: 700;
 }
@@ -2543,8 +2577,8 @@ menuitem:hover {
 
 /* Confidence bar */
 progressbar trough {
-    background-color: #12121f;
-    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
     min-height: 8px;
     border: none;
 }
@@ -2552,7 +2586,7 @@ progressbar trough {
 progressbar progress {
     background-color: #a3e635;
     background-image: none;
-    border-radius: 4px;
+    border-radius: 999px;
     min-height: 8px;
     border: none;
 }
@@ -2560,8 +2594,8 @@ progressbar progress {
 /* One-line fix box */
 .oneline-fix {
     background-color: rgba(187, 134, 252, 0.09);
-    border: 1px solid rgba(187, 134, 252, 0.36);
-    border-radius: 10px;
+    border: 1px solid rgba(187, 134, 252, 0.30);
+    border-radius: 14px;
     padding: 14px 16px;
 }
 
@@ -2580,8 +2614,15 @@ progressbar progress {
 
 /* Logs */
 .log-row {
-    padding: 6px 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    background-color: rgba(255, 255, 255, 0.025);
+    padding: 8px 12px;
+    margin: 3px 4px;
+    border: none;
+    border-radius: 11px;
+}
+
+.log-row:hover {
+    background-color: rgba(187, 134, 252, 0.08);
 }
 
 .log-time {
@@ -2610,19 +2651,17 @@ progressbar progress {
 
 /* Resolution history cards */
 .history-card {
-    background-color: #1e1e2f;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-left-width: 5px;
-    border-left-style: solid;
-    border-radius: 10px;
+    background-color: #23233b;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
     padding: 14px 16px;
 }
 
-.history-card.critical { border-left-color: #cf6679; background-color: rgba(207, 102, 121, 0.09); border-color: rgba(207, 102, 121, 0.35); border-left-color: #cf6679; }
-.history-card.error { border-left-color: #eab308; background-color: rgba(234, 179, 8, 0.07); border-color: rgba(234, 179, 8, 0.32); border-left-color: #eab308; }
-.history-card.warning { border-left-color: #7e57c2; background-color: rgba(126, 87, 194, 0.09); border-color: rgba(126, 87, 194, 0.36); border-left-color: #7e57c2; }
-.history-card.information { border-left-color: #bb86fc; background-color: rgba(187, 134, 252, 0.07); border-color: rgba(187, 134, 252, 0.32); border-left-color: #bb86fc; }
-.history-card.debug { border-left-color: #64748b; }
+.history-card.critical { background-color: rgba(207, 102, 121, 0.09); border-color: rgba(207, 102, 121, 0.34); }
+.history-card.error { background-color: rgba(234, 179, 8, 0.07); border-color: rgba(234, 179, 8, 0.30); }
+.history-card.warning { background-color: rgba(126, 87, 194, 0.09); border-color: rgba(126, 87, 194, 0.34); }
+.history-card.information { background-color: rgba(187, 134, 252, 0.07); border-color: rgba(187, 134, 252, 0.30); }
+.history-card.debug { background-color: rgba(100, 116, 139, 0.10); border-color: rgba(100, 116, 139, 0.30); }
 
 /* Scrollbars */
 scrollbar {
@@ -2643,56 +2682,31 @@ scrollbar slider:hover {
 /* TextView */
 textview,
 textview text {
-    background-color: #181828;
+    background-color: #1c1c33;
     color: #e6e6ef;
+    border-radius: 11px;
     font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
     font-size: 12px;
 }
 
-/* AI prompt input - mirrors the entry field look (rounding, border, focus) */
-.prompt-frame {
-    background-color: #181828;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 8px;
-}
-
-.prompt-frame.focused {
-    border-color: #bb86fc;
-}
-
-textview.prompt-input,
-textview.prompt-input text {
-    background-color: transparent;
-    background-image: none;
-    color: #e6e6ef;
-    font-family: 'Noto Sans', 'Open Sans', 'Cantarell', 'DejaVu Sans', sans-serif;
-    font-size: 13px;
-    caret-color: #bb86fc;
-}
-
 /* System / OS information */
-.osinfo-panel {
-    border-left-width: 4px;
-    border-left-style: solid;
-}
-
 .osinfo-panel.system {
-    border-left-color: #bb86fc;
+    border-color: rgba(187, 134, 252, 0.26);
     background-color: rgba(187, 134, 252, 0.05);
 }
 
 .osinfo-panel.desktop {
-    border-left-color: #a3e635;
+    border-color: rgba(163, 230, 53, 0.24);
     background-color: rgba(163, 230, 53, 0.05);
 }
 
 .osinfo-panel.hardware {
-    border-left-color: #eab308;
+    border-color: rgba(234, 179, 8, 0.24);
     background-color: rgba(234, 179, 8, 0.05);
 }
 
 .osinfo-panel.network {
-    border-left-color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.24);
     background-color: rgba(56, 189, 248, 0.05);
 }
 
@@ -2823,7 +2837,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         # Dark titlebar
         header = Gtk.HeaderBar()
         header.set_title("DevTrace")
-        header.set_subtitle("Linux Diagnostics")
+        header.set_subtitle(f"Linux Diagnostics · v{APP_VERSION}")
         header.set_show_close_button(True)
 
         self.sidebar_toggle_btn = Gtk.Button(label="☰  Hide sidebar")
@@ -2909,7 +2923,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         spacer = Gtk.Box()
         side.pack_start(spacer, True, True, 0)
 
-        footer = Gtk.Label(label="Native GTK3 · IPC v1")
+        footer = Gtk.Label(label=f"DevTrace v{APP_VERSION} · Native GTK3")
         footer.set_halign(Gtk.Align.START)
         footer.get_style_context().add_class("sidebar-footer")
         side.pack_end(footer, False, False, 0)
@@ -3961,7 +3975,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         page.pack_start(
             self._make_page_header(
                 "AI Investigation",
-                "Search for a problem (or open one from the Incidents or Kernel tab), write your prompt, and send redacted context to your configured AI provider. Condensed mode (default) sends big logs as 5–7 line relevant excerpts and keeps the incident, metadata, and logs within 7,000 tokens plus 1,000 tokens for your prompt. Use the per-incident toggle to send full logs with no token limit. API keys, tokens, and emails never leave your machine.",
+                "Search for a problem (or open one from the Incidents or Kernel tab), write your prompt, and send redacted context to your configured AI provider.",
             ),
             False,
             False,
@@ -4022,7 +4036,8 @@ class DevTraceWindow(Gtk.ApplicationWindow):
 
         self.ai_prompt_hint = Gtk.Label(
             label="Describe what you want the AI to investigate or focus on "
-            "(for example: why did this happen and what should I fix first?)."
+            "(for example: why did this happen and what should I fix first?). "
+            "Press Enter to send."
         )
         self.ai_prompt_hint.set_halign(Gtk.Align.START)
         self.ai_prompt_hint.set_xalign(0.0)
@@ -4030,33 +4045,15 @@ class DevTraceWindow(Gtk.ApplicationWindow):
         self.ai_prompt_hint.get_style_context().add_class("meta-text")
         sel_panel.pack_start(self.ai_prompt_hint, False, False, 0)
 
-        prompt_scroll = Gtk.ScrolledWindow()
-        prompt_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        prompt_scroll.set_size_request(-1, 96)
-        prompt_scroll.set_shadow_type(Gtk.ShadowType.NONE)
-        prompt_scroll.get_style_context().add_class("prompt-frame")
-        self.ai_prompt_frame = prompt_scroll
-        self.ai_prompt_view = Gtk.TextView()
-        self.ai_prompt_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.ai_prompt_view.set_accepts_tab(False)
-        self.ai_prompt_view.set_left_margin(12)
-        self.ai_prompt_view.set_right_margin(12)
-        self.ai_prompt_view.set_top_margin(9)
-        self.ai_prompt_view.set_bottom_margin(9)
-        self.ai_prompt_view.get_style_context().add_class("prompt-input")
-
-        def _prompt_focus_in(_w, _e):
-            self.ai_prompt_frame.get_style_context().add_class("focused")
-            return False
-
-        def _prompt_focus_out(_w, _e):
-            self.ai_prompt_frame.get_style_context().remove_class("focused")
-            return False
-
-        self.ai_prompt_view.connect("focus-in-event", _prompt_focus_in)
-        self.ai_prompt_view.connect("focus-out-event", _prompt_focus_out)
-        prompt_scroll.add(self.ai_prompt_view)
-        sel_panel.pack_start(prompt_scroll, False, False, 0)
+        # Same Gtk.Entry styling as the search fields; Enter sends the prompt.
+        self.ai_prompt_view = Gtk.Entry()
+        self.ai_prompt_entry = self.ai_prompt_view
+        self.ai_prompt_view.set_placeholder_text(
+            "Ask the AI about this incident… (press Enter to send)"
+        )
+        self.ai_prompt_view.set_hexpand(True)
+        self.ai_prompt_view.connect("activate", lambda _e: self.start_investigation())
+        sel_panel.pack_start(self.ai_prompt_view, False, False, 0)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.ai_run_btn = Gtk.Button(label="Investigate with AI")
@@ -4697,7 +4694,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             dctx.add_class("dot-online")
             dctx.remove_class("dot-offline")
             mins = max(0, round((uptime_secs or 0) / 60))
-            self.status_text.set_text(f"Connected · v{version or '0.1.0'} · up {mins} min")
+            self.status_text.set_text(f"Connected · v{version or APP_VERSION} · up {mins} min")
             mval = self.stat_values["monitoring"]
             mval.set_text("On" if monitoring else "Off")
             mval.get_style_context().add_class("on" if monitoring else "off")
@@ -4767,7 +4764,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             else:
                 self.stat_values["kernel"].set_text("—")
             self.env_label.set_text(
-                f"Daemon v{status.get('version', '0.1.0')}  ·  "
+                f"Daemon v{status.get("version", APP_VERSION)}  ·  "
                 f"Monitoring {'enabled' if monitoring else 'disabled'}  ·  "
                 f"{len(clean)} incident group(s) tracked"
             )
@@ -4778,7 +4775,7 @@ class DevTraceWindow(Gtk.ApplicationWindow):
             self.stat_values["warning"].set_text(str(status.get("warning", 0)))
             self.stat_values["kernel"].set_text("—")
             self.env_label.set_text(
-                f"Daemon v{status.get('version', '0.1.0')}  ·  "
+                f"Daemon v{status.get("version", APP_VERSION)}  ·  "
                 f"Monitoring {'enabled' if monitoring else 'disabled'}"
             )
 
@@ -5561,13 +5558,11 @@ class DevTraceWindow(Gtk.ApplicationWindow):
     def _get_ai_prompt(self):
         if not hasattr(self, "ai_prompt_view"):
             return ""
-        buf = self.ai_prompt_view.get_buffer()
-        start, end = buf.get_bounds()
-        return buf.get_text(start, end, False).strip()
+        return self.ai_prompt_view.get_text().strip()
 
     def _set_ai_prompt(self, text):
         if hasattr(self, "ai_prompt_view"):
-            self.ai_prompt_view.get_buffer().set_text(str(text or ""))
+            self.ai_prompt_view.set_text(str(text or ""))
 
     def _clear_ai_search(self):
         self.ai_search.set_text("")

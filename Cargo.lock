@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-ai"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-collector"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "devtrace-common",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-common"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-daemon"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "clap",
@@ -426,11 +426,11 @@ dependencies = [
 
 [[package]]
 name = "devtrace-desktop"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "devtrace-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "devtrace-common",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-ipc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "devtrace-common",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "devtrace-storage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "devtrace-common",

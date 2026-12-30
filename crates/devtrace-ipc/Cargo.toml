@@ -1,7 +1,7 @@
 [package]
 name = "devtrace-ipc"
 description = "Unix domain socket IPC with versioned JSON protocol"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [dependencies]

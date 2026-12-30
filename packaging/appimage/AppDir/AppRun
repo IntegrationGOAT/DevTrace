@@ -60,6 +60,7 @@ result = resp.get("result") or {}
 caps = result.get("capabilities") or {}
 ok = (
     resp.get("success") is True
+    and result.get("version") == "1.0.0"
     and caps.get("ai_log_briefing") is True
     and caps.get("ai_full_logs_toggle") is True
     and int(caps.get("ai_condensed_log_token_limit") or 0) >= 7000
