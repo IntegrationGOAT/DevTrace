@@ -1,0 +1,60 @@
+# Maintainer: Jeet Baidya <workpurpose086@gmail.com>
+pkgname=devtrace
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Linux diagnostics daemon with AI-assisted troubleshooting and a GTK3 desktop UI"
+arch=('x86_64')
+url="https://github.com/IntegrationGOAT/DevTrace"
+license=('Apache')
+depends=('gtk3' 'python' 'python-gobject')
+makedepends=('cargo' 'git')
+optdepends=('fastfetch: enhanced system info in the desktop UI')
+source=("git+https://github.com/IntegrationGOAT/DevTrace.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/DevTrace"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/DevTrace"
+
+  # Binaries
+  install -Dm755 "$srcdir/target/release/devtrace-daemon" "$pkgdir/usr/bin/devtrace-daemon"
+  install -Dm755 "$srcdir/target/release/devtrace-desktop" "$pkgdir/usr/bin/devtrace-desktop"
+
+  # Python UI script (located by the Rust launcher in /usr/share/devtrace)
+  install -Dm644 "crates/devtrace-desktop/src/main.py" "$pkgdir/usr/share/devtrace/devtrace-desktop.py"
+
+  # Desktop entry (AppDir copy uses Exec=AppRun, patch it for system install)
+  sed 's|^Exec=AppRun|Exec=devtrace-desktop|' \
+    "packaging/appimage/AppDir/usr/share/applications/devtrace.desktop" |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/devtrace.desktop"
+
+  # Icon
+  install -Dm644 "packaging/appimage/AppDir/usr/share/icons/hicolor/256x256/apps/devtrace.png" \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/devtrace.png"
+
+  # Systemd user service (ExecStart points at the packaged binary)
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/devtrace-daemon.service" <<EOF
+[Unit]
+Description=DevTrace Linux Diagnostics Daemon
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/devtrace-daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+  # Documentation + license
+  install -Dm644 "README.md" "$pkgdir/usr/share/doc/devtrace/README.md"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,17 @@
+pkgbase = devtrace
+	pkgdesc = Linux diagnostics daemon with AI-assisted troubleshooting and a GTK3 desktop UI
+	pkgver = 1.0.0
+	pkgrel = 1
+	url = https://github.com/IntegrationGOAT/DevTrace
+	arch = x86_64
+	license = Apache
+	makedepends = cargo
+	makedepends = git
+	depends = gtk3
+	depends = python
+	depends = python-gobject
+	optdepends = fastfetch: enhanced system info in the desktop UI
+	source = git+https://github.com/IntegrationGOAT/DevTrace.git#tag=v1.0.0
+	sha256sums = SKIP
+
+pkgname = devtrace

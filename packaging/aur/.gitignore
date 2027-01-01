@@ -1,0 +1,6 @@
+src/
+pkg/
+DevTrace/
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.src.tar.gz
