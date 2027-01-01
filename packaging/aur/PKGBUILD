@@ -8,6 +8,10 @@ url="https://github.com/IntegrationGOAT/DevTrace"
 license=('Apache')
 depends=('gtk3' 'python' 'python-gobject')
 makedepends=('cargo' 'git')
+# LTO breaks the sqlx-macros proc-macro dylib (bundled SQLite is compiled as
+# GCC LTO objects and cannot be linked into it, causing "undefined symbol:
+# sqlite3_close" at build time).
+options=(!lto)
 optdepends=('fastfetch: enhanced system info in the desktop UI')
 source=("git+https://github.com/IntegrationGOAT/DevTrace.git#tag=v$pkgver")
 sha256sums=('SKIP')
